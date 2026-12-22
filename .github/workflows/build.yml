@@ -50,39 +50,67 @@ jobs:
       - name: Trust the workspace for git
         run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
 
-      - name: Build libslink (static)
+      - name: Compiler version
+        id: compiler
+        run: echo "version=$(gcc -dumpversion)" >> "$GITHUB_OUTPUT"
+
+      # libslink and libmseed are built from source into /opt/seismic-libs,
+      # which is cached by version and compiler, then copied into /usr/local
+      # where CMake finds them.
+      - name: Restore libslink and libmseed
+        id: seismic-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: /opt/seismic-libs
+          key: seismic-libs-trixie-arm64-gcc${{ steps.compiler.outputs.version }}-libslink-${{ env.LIBSLINK_VERSION }}-libmseed-${{ env.LIBMSEED_VERSION }}
+
+      - name: Build libslink and libmseed (static)
+        if: steps.seismic-cache.outputs.cache-hit != 'true'
         run: |
+          prefix=/opt/seismic-libs
+          mkdir -p "${prefix}/include" "${prefix}/lib"
           git clone --depth 1 --branch "${LIBSLINK_VERSION}" \
             https://github.com/EarthScope/libslink.git /tmp/libslink
           make -C /tmp/libslink -j"$(nproc)" static
-          install -m 644 /tmp/libslink/libslink.h /usr/local/include/
-          install -m 644 /tmp/libslink/libslink.a /usr/local/lib/
-
-      - name: Build libmseed (static, used by the tests)
-        run: |
+          install -m 644 /tmp/libslink/libslink.h "${prefix}/include/"
+          install -m 644 /tmp/libslink/libslink.a "${prefix}/lib/"
           git clone --depth 1 --branch "${LIBMSEED_VERSION}" \
             https://github.com/EarthScope/libmseed.git /tmp/libmseed
           cmake -S /tmp/libmseed -B /tmp/libmseed/build -G Ninja \
             -DCMAKE_BUILD_TYPE=Release \
-            -DBUILD_SHARED_LIBS=OFF -DBUILD_STATIC_LIBS=ON
+            -DBUILD_SHARED_LIBS=OFF -DBUILD_STATIC_LIBS=ON \
+            -DCMAKE_INSTALL_PREFIX="${prefix}"
           cmake --build /tmp/libmseed/build
           cmake --install /tmp/libmseed/build
 
+      - name: Save libslink and libmseed
+        if: steps.seismic-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: /opt/seismic-libs
+          key: ${{ steps.seismic-cache.outputs.cache-primary-key }}
+
+      - name: Install libslink and libmseed
+        run: |
+          cp -a /opt/seismic-libs/. /usr/local/
+          # pkg-config files record the build prefix; point them at /usr/local
+          find /usr/local/lib -name '*.pc' -exec \
+            sed -i 's|/opt/seismic-libs|/usr/local|g' {} +
+          ls -l /usr/local/lib/libslink.a /usr/local/lib/libmseed.a
+
       - name: Conan profile
-        id: profile
         run: |
           conan profile detect --force
           conan profile show
-          echo "compiler=$(gcc -dumpversion)" >> "$GITHUB_OUTPUT"
 
       - name: Restore Conan packages
         id: conan-cache
         uses: actions/cache/restore@v4
         with:
           path: ${{ env.CONAN_HOME }}/p
-          key: conan-trixie-arm64-gcc${{ steps.profile.outputs.compiler }}-${{ hashFiles('conanfile.py') }}
+          key: conan-trixie-arm64-gcc${{ steps.compiler.outputs.version }}-${{ hashFiles('conanfile.py') }}
           restore-keys: |
-            conan-trixie-arm64-gcc${{ steps.profile.outputs.compiler }}-
+            conan-trixie-arm64-gcc${{ steps.compiler.outputs.version }}-
 
       - name: Install dependencies with Conan
         run: |
