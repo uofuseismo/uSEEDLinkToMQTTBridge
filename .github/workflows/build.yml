@@ -1,0 +1,178 @@
+# Builds, tests, and packages a static uSEEDLinkToMQTTBridge binary for
+# Debian trixie (including Raspberry Pi OS trixie) on arm64.
+#
+# Every push and pull request uploads the tarball as a workflow artifact.
+# Pushing a tag like v0.1.0 also attaches it to a GitHub release.
+name: build
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  LIBSLINK_VERSION: v4.2.0
+  LIBMSEED_VERSION: v3.6.0
+  CONAN_VERSION: 2.26.1
+  CONAN_HOME: /opt/conan2
+
+jobs:
+  build:
+    name: debian-trixie-arm64
+    runs-on: ubuntu-24.04-arm
+    # Build on the target's distribution so the glibc the binary needs
+    # matches the agg nodes'.
+    container: debian:trixie
+    # Cold Conan builds of gRPC, OpenTelemetry, RocksDB, and Boost are slow
+    timeout-minutes: 300
+    steps:
+      - name: Install system packages
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends \
+            build-essential cmake ninja-build git make perl pkg-config \
+            python3 python3-venv ca-certificates file \
+            mosquitto openssl
+          python3 -m venv /opt/venv
+          /opt/venv/bin/pip install --no-cache-dir "conan==${CONAN_VERSION}"
+          echo /opt/venv/bin >> "$GITHUB_PATH"
+
+      - name: Check out
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Trust the workspace for git
+        run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
+
+      - name: Build libslink (static)
+        run: |
+          git clone --depth 1 --branch "${LIBSLINK_VERSION}" \
+            https://github.com/EarthScope/libslink.git /tmp/libslink
+          make -C /tmp/libslink -j"$(nproc)" static
+          install -m 644 /tmp/libslink/libslink.h /usr/local/include/
+          install -m 644 /tmp/libslink/libslink.a /usr/local/lib/
+
+      - name: Build libmseed (static, used by the tests)
+        run: |
+          git clone --depth 1 --branch "${LIBMSEED_VERSION}" \
+            https://github.com/EarthScope/libmseed.git /tmp/libmseed
+          cmake -S /tmp/libmseed -B /tmp/libmseed/build -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DBUILD_SHARED_LIBS=OFF -DBUILD_STATIC_LIBS=ON
+          cmake --build /tmp/libmseed/build
+          cmake --install /tmp/libmseed/build
+
+      - name: Conan profile
+        id: profile
+        run: |
+          conan profile detect --force
+          conan profile show
+          echo "compiler=$(gcc -dumpversion)" >> "$GITHUB_OUTPUT"
+
+      - name: Restore Conan packages
+        id: conan-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ env.CONAN_HOME }}/p
+          key: conan-trixie-arm64-gcc${{ steps.profile.outputs.compiler }}-${{ hashFiles('conanfile.py') }}
+          restore-keys: |
+            conan-trixie-arm64-gcc${{ steps.profile.outputs.compiler }}-
+
+      - name: Install dependencies with Conan
+        run: |
+          conan install . --build=missing \
+            -s build_type=Release -s compiler.cppstd=23 \
+            -o "*:shared=False" \
+            -c tools.cmake.cmaketoolchain:generator=Ninja \
+            --output-folder .
+          # Keep the packages, not the build trees, in the cache
+          conan cache clean "*"
+
+      - name: Save Conan packages
+        if: steps.conan-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ env.CONAN_HOME }}/p
+          key: ${{ steps.conan-cache.outputs.cache-primary-key }}
+
+      - name: Configure
+        run: |
+          cmake --preset conan-release \
+            -DWITH_CONAN=ON -DBUILD_TESTS=ON -DSTATIC_RUNTIME=ON
+
+      - name: Build
+        run: cmake --build --preset conan-release
+
+      - name: Test
+        # Not as root: mosquitto drops to its own user when started as root and
+        # could then not read the test broker's files.
+        run: |
+          useradd --create-home tester
+          chown -R tester "$GITHUB_WORKSPACE/build"
+          runuser -u tester -- ctest --preset conan-release --output-on-failure
+
+      - name: Check the binary is static
+        run: |
+          binary=build/Release/uSEEDLinkToMQTTBridge
+          file "$binary"
+          ldd "$binary"
+          # Only glibc may be shared
+          if ldd "$binary" | grep -v -E 'linux-vdso|ld-linux|libc\.so|libm\.so' | grep -q '=>'; then
+            echo "::error::Unexpected shared library dependency"
+            exit 1
+          fi
+          "$binary" --help > /dev/null
+
+      - name: Package
+        id: package
+        run: |
+          if [ "${GITHUB_REF_TYPE}" = "tag" ]; then
+            version="${GITHUB_REF_NAME}"
+          else
+            version="$(git rev-parse --short HEAD)"
+          fi
+          name="uSEEDLinkToMQTTBridge-${version}-debian-trixie-arm64"
+          mkdir -p "dist/${name}"
+          install -m 755 build/Release/uSEEDLinkToMQTTBridge "dist/${name}/"
+          strip "dist/${name}/uSEEDLinkToMQTTBridge"
+          cp LICENSE README.md deploy/bridge.ini.example \
+             deploy/uSEEDLinkToMQTTBridge.service "dist/${name}/"
+          tar -C dist -czf "dist/${name}.tar.gz" "${name}"
+          (cd dist && sha256sum "${name}.tar.gz" > "${name}.tar.gz.sha256")
+          echo "name=${name}" >> "$GITHUB_OUTPUT"
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.package.outputs.name }}
+          path: |
+            dist/*.tar.gz
+            dist/*.sha256
+          retention-days: 30
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - name: Download artifact
+        uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Create release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            dist/*.tar.gz
+            dist/*.sha256
+          generate_release_notes: true

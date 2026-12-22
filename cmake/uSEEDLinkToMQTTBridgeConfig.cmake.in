@@ -1,0 +1,21 @@
+#.rst
+# FinduSEEDLinkToMQTTBridge
+# --------------------------
+#
+# Finds the UUSS Earthscope ambassador library.
+#
+# Imported Targets
+# ^^^^^^^^^^^^^^^^
+#
+# ``uSEEDLinkToMQTTBridge_FOUND``
+#   True indicates uSEEDLinkToMQTTBridge was found.
+# ``uSEEDLinkToMQTTBridge::uSEEDLinkToMQTTBridge``
+#   The SEEDLink to MQTT bridge library, if found.
+include(CMakeFindDependencyMacro)
+
+find_dependency(spdlog)
+
+@PACKAGE_INIT@
+
+include("${CMAKE_CURRENT_LIST_DIR}/@PROJECT_NAME@Targets.cmake")
+

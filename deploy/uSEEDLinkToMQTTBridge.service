@@ -1,0 +1,26 @@
+# Install to /etc/systemd/system/ then:
+#   sudo systemctl daemon-reload && sudo systemctl enable --now uSEEDLinkToMQTTBridge
+[Unit]
+Description=SEEDLink to MQTT bridge
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=simple
+User=seedlink
+Group=seedlink
+ExecStart=/usr/local/bin/uSEEDLinkToMQTTBridge --ini=/etc/uSEEDLinkToMQTTBridge/bridge.ini
+# Creates /var/lib/uSEEDLinkToMQTTBridge for the SEEDLink state file
+StateDirectory=uSEEDLinkToMQTTBridge
+# The bridge exits non-zero if SEEDLink acquisition fails; restart it
+Restart=always
+RestartSec=10
+# SIGTERM flushes queued MQTT messages before exiting
+TimeoutStopSec=30
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,19 @@
+version.hpp
+*swp
+*ini
+CMakeUserPresets.json
+setupDebug.sh
+build
+test.ini
+*.key
+# Certificates and keys never go in the repository
+*.crt
+*.pem
+*.p12
+*.pfx
+scripts/certs/iot-certs/
+# Local runtime files
+run/
+# Conan
+CMakeUserPresets.json
+conan.lock
