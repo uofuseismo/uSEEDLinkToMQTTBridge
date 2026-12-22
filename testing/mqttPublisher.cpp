@@ -1,232 +1,49 @@
-#include <atomic>
 #include <chrono>
-#include <csignal>
 #include <cstdint>
 #include <cstdlib>
 #include <filesystem>
-#include <fstream>
 #include <functional>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <stdexcept>
 #include <string>
-#include <thread>
 #include <utility>
 #include <vector>
-#include <fcntl.h>
-#include <netinet/in.h>
-#include <spawn.h>
-#include <sys/socket.h>
-#include <sys/wait.h>
-#include <unistd.h>
-#include <mosquitto.h>
 #include <spdlog/logger.h>
 #include <spdlog/sinks/callback_sink.h>
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/matchers/catch_matchers.hpp>
 #include <catch2/generators/catch_generators.hpp>
 #include "uSEEDLinkToMQTTBridge/miniSEEDRecord.hpp"
 #include "uSEEDLinkToMQTTBridge/mqttPublisher.hpp"
 #include "uSEEDLinkToMQTTBridge/mqttPublisherOptions.hpp"
-#include "uSEEDLinkToMQTTBridge/publisher.hpp"
-
-extern char **environ; // NOLINT
+#include "testRecords.hpp"
+#include "mosquittoBroker.hpp"
 
 using namespace USEEDLinkToMQTTBridge;
 
 namespace
 {
 
-/// Unique temporary directory that is cleaned up
-struct TemporaryDirectory
-{
-    TemporaryDirectory()
-    {
-        auto name = (std::filesystem::temp_directory_path()
-                   / "mqttPublisherXXXXXX").string();
-        if (::mkdtemp(name.data()) == nullptr)
-        {
-            throw std::runtime_error("mkdtemp failed");
-        }
-        path = name;
-    }
-    ~TemporaryDirectory(){std::filesystem::remove_all(path);}
-    TemporaryDirectory(const TemporaryDirectory &) = delete;
-    TemporaryDirectory& operator=(const TemporaryDirectory &) = delete;
-    std::filesystem::path path;
-};
 
-void writeFile(const std::filesystem::path &path, const std::string &text)
+/// A real miniSEED record of about the given size: miniSEED 2 for power of
+/// two sizes (exact) and a small miniSEED 3 record otherwise.
+MiniSEEDRecord createRecord(const int index, const size_t size = 512,
+                            const std::string &server = "127.0.0.1:18000")
 {
-    std::ofstream file(path);
-    file << text;
-}
-
-/// A port nobody is listening on (yet)
-uint16_t getFreePort()
-{
-    auto fd = ::socket(AF_INET, SOCK_STREAM, 0);
-    sockaddr_in address{};
-    address.sin_family = AF_INET;
-    address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
-    socklen_t length = sizeof(address);
-    if (::bind(fd, reinterpret_cast<sockaddr *> (&address), length) != 0 ||
-        ::getsockname(fd, reinterpret_cast<sockaddr *> (&address), &length) != 0)
+    std::string packed;
+    if (size >= 128 && (size & (size - 1)) == 0)
     {
-        ::close(fd);
-        throw std::runtime_error("Could not find a free port");
+        packed = packMiniSEED(index, 2, 50, static_cast<int> (size));
     }
-    ::close(fd);
-    return ntohs(address.sin_port);
-}
-
-bool isListening(const uint16_t port)
-{
-    auto fd = ::socket(AF_INET, SOCK_STREAM, 0);
-    sockaddr_in address{};
-    address.sin_family = AF_INET;
-    address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
-    address.sin_port = htons(port);
-    auto result = ::connect(fd, reinterpret_cast<sockaddr *> (&address),
-                            sizeof(address)) == 0;
-    ::close(fd);
-    return result;
-}
-
-bool waitFor(const std::function<bool ()> &condition,
-             const std::chrono::milliseconds &timeOut
-                 = std::chrono::seconds {10})
-{
-    const auto deadline = std::chrono::steady_clock::now() + timeOut;
-    while (std::chrono::steady_clock::now() < deadline)
+    else
     {
-        if (condition()){return true;}
-        std::this_thread::sleep_for(std::chrono::milliseconds {10});
+        packed = packMiniSEED(index, 3, 10, 512);
     }
-    return condition();
-}
-
-#ifdef MOSQUITTO_BROKER
-/// Runs the mosquitto broker in a child process
-class Broker
-{
-public:
-    Broker(const std::filesystem::path &directory, const uint16_t port,
-           const std::string &extraConfiguration = "") :
-        mPort(port)
-    {
-        mConfiguration = directory / ("mosquitto" + std::to_string(port) + ".conf");
-        writeFile(mConfiguration,
-                  "listener " + std::to_string(port) + " 127.0.0.1\n"
-                + "allow_anonymous true\n" + extraConfiguration);
-        start();
-    }
-    void start()
-    {
-        posix_spawn_file_actions_t actions;
-        posix_spawn_file_actions_init(&actions);
-        posix_spawn_file_actions_addopen(&actions, STDOUT_FILENO, "/dev/null",
-                                         O_WRONLY, 0);
-        posix_spawn_file_actions_addopen(&actions, STDERR_FILENO, "/dev/null",
-                                         O_WRONLY, 0);
-        std::string program{MOSQUITTO_BROKER};
-        std::string flag{"-c"};
-        auto configuration = mConfiguration.string();
-        std::vector<char *> arguments{program.data(), flag.data(),
-                                      configuration.data(), nullptr};
-        auto rc = posix_spawn(&mProcess, program.c_str(), &actions, nullptr,
-                              arguments.data(), environ);
-        posix_spawn_file_actions_destroy(&actions);
-        if (rc != 0){throw std::runtime_error("Could not start mosquitto");}
-        if (!waitFor([this]{return isListening(mPort);}))
-        {
-            stop();
-            throw std::runtime_error("mosquitto did not start");
-        }
-    }
-    void stop()
-    {
-        if (mProcess <= 0){return;}
-        ::kill(mProcess, SIGKILL);
-        int status{0};
-        ::waitpid(mProcess, &status, 0);
-        mProcess = -1;
-    }
-    ~Broker(){stop();}
-    Broker(const Broker &) = delete;
-    Broker& operator=(const Broker &) = delete;
-private:
-    std::filesystem::path mConfiguration;
-    pid_t mProcess{-1};
-    uint16_t mPort{0};
-};
-
-/// Collects what is published on a topic
-class Subscriber
-{
-public:
-    Subscriber(const uint16_t port, const std::string &topic)
-    {
-        mosquitto_lib_init();
-        mMosquitto = mosquitto_new(nullptr, true, this);
-        mosquitto_subscribe_callback_set(mMosquitto,
-            [](mosquitto *, void *object, int, int, const int *)
-            {
-                static_cast<Subscriber *> (object)->mSubscribed = true;
-            });
-        mosquitto_message_callback_set(mMosquitto,
-            [](mosquitto *, void *object, const mosquitto_message *message)
-            {
-                auto self = static_cast<Subscriber *> (object);
-                const std::scoped_lock lock(self->mMutex);
-                self->mPayloads.emplace_back(
-                    static_cast<const char *> (message->payload),
-                    static_cast<size_t> (message->payloadlen));
-            });
-        if (mosquitto_connect(mMosquitto, "127.0.0.1", port, 60) !=
-            MOSQ_ERR_SUCCESS ||
-            mosquitto_subscribe(mMosquitto, nullptr, topic.c_str(), 1) !=
-            MOSQ_ERR_SUCCESS ||
-            mosquitto_loop_start(mMosquitto) != MOSQ_ERR_SUCCESS)
-        {
-            throw std::runtime_error("Subscriber failed");
-        }
-        if (!waitFor([this]{return mSubscribed.load();}))
-        {
-            throw std::runtime_error("Subscription not acknowledged");
-        }
-    }
-    ~Subscriber()
-    {
-        mosquitto_disconnect(mMosquitto);
-        mosquitto_loop_stop(mMosquitto, false);
-        mosquitto_destroy(mMosquitto);
-    }
-    [[nodiscard]] std::vector<std::string> getPayloads() const
-    {
-        const std::scoped_lock lock(mMutex);
-        return mPayloads;
-    }
-    Subscriber(const Subscriber &) = delete;
-    Subscriber& operator=(const Subscriber &) = delete;
-private:
-    mutable std::mutex mMutex;
-    std::vector<std::string> mPayloads;
-    mosquitto *mMosquitto{nullptr};
-    std::atomic<bool> mSubscribed{false};
-};
-#endif
-
-MiniSEEDRecord createRecord(const int index, const size_t size = 512)
-{
-    MiniSEEDRecord record;
-    record.sequenceNumber = static_cast<uint64_t> (index);
-    record.stationIdentifier = "UU_FORK";
-    record.data.resize(size);
-    for (size_t i = 0; i < size; ++i)
-    {
-        record.data[i] = static_cast<char> ((index*31 + i) % 251);
-    }
-    return record;
+    return MiniSEEDRecord{server,
+                          std::vector<char> (packed.begin(), packed.end()),
+                          static_cast<uint64_t> (index)};
 }
 
 std::string concatenate(const std::vector<MiniSEEDRecord> &records)
@@ -234,7 +51,7 @@ std::string concatenate(const std::vector<MiniSEEDRecord> &records)
     std::string result;
     for (const auto &record : records)
     {
-        result.append(record.data.begin(), record.data.end());
+        result.append(record.getData().begin(), record.getData().end());
     }
     return result;
 }
@@ -245,11 +62,11 @@ MQTTPublisherOptions createOptions(const uint16_t port)
     options.setHost("127.0.0.1");
     options.setPort(port);
     options.setClientIdentifier("uuss-test");
-    options.setReconnectDelay(std::chrono::seconds {1},
+    options.setReconnectDelayInSeconds(std::chrono::seconds {1},
                               std::chrono::seconds {1});
-    options.setMaximumBatchDelay(std::chrono::milliseconds {100});
+    options.setMaximumBatchDelayInMilliseconds(std::chrono::milliseconds {100});
     // The broker tests count 8 x 512 byte records per message
-    options.setMaximumPayloadSize(4096);
+    options.setMaximumPayloadSizeInBytes(4096);
     return options;
 }
 
@@ -295,13 +112,13 @@ TEST_CASE("USEEDLinkToMQTTBridge::MQTTPublisherOptions", "[mqttPublisherOptions]
         REQUIRE_FALSE(options.hasClientIdentifier());
         REQUIRE(options.getPort() == 8883);
         REQUIRE(options.getProtocolVersion()
-             == MQTTPublisherOptions::ProtocolVersion::V311);
+             == MQTTPublisherOptions::ProtocolVersion::V5);
         REQUIRE(options.getQualityOfService()
              == MQTTPublisherOptions::QualityOfService::AtLeastOnce);
-        REQUIRE(options.getKeepAlive() == std::chrono::seconds {60});
-        REQUIRE(options.getMaximumPayloadSize() == 5120);
+        REQUIRE(options.getKeepAliveInSeconds() == std::chrono::seconds {60});
+        REQUIRE(options.getMaximumPayloadSizeInBytes() == 5120);
         REQUIRE(options.getTopicPrefix() == "mseed-packets");
-        REQUIRE(options.getMaximumBatchDelay() == std::chrono::seconds {1});
+        REQUIRE(options.getMaximumBatchDelayInMilliseconds() == std::chrono::seconds {1});
         REQUIRE(options.getMaximumQueuedBytes() == 64*1024*1024);
         REQUIRE(options.getMaximumMessagesInFlight() == 20);
         REQUIRE_FALSE(options.useTLS());
@@ -326,51 +143,20 @@ TEST_CASE("USEEDLinkToMQTTBridge::MQTTPublisherOptions", "[mqttPublisherOptions]
         REQUIRE_THROWS(options.setTopic("devices/#"));
         REQUIRE_THROWS(options.setTopicPrefix("/"));
         REQUIRE_THROWS(options.setTopicPrefix("mseed-packets/+"));
-        REQUIRE_THROWS(options.setKeepAlive(std::chrono::seconds {1}));
-        REQUIRE_THROWS(options.setReconnectDelay(std::chrono::seconds {0},
+        REQUIRE_THROWS(options.setKeepAliveInSeconds(std::chrono::seconds {1}));
+        REQUIRE_THROWS(options.setReconnectDelayInSeconds(std::chrono::seconds {0},
                                                  std::chrono::seconds {1}));
-        REQUIRE_THROWS(options.setReconnectDelay(std::chrono::seconds {5},
+        REQUIRE_THROWS(options.setReconnectDelayInSeconds(std::chrono::seconds {5},
                                                  std::chrono::seconds {1}));
-        REQUIRE_THROWS(options.setMaximumPayloadSize(0));
+        REQUIRE_THROWS(options.setMaximumPayloadSizeInBytes(0));
         REQUIRE_THROWS(options.setMaximumQueuedBytes(0));
         REQUIRE_THROWS(options.setMaximumMessagesInFlight(0));
-        REQUIRE_THROWS(options.setMaximumBatchDelay(std::chrono::milliseconds {-1}));
+        REQUIRE_THROWS(options.setMaximumBatchDelayInMilliseconds(std::chrono::milliseconds {-1}));
         REQUIRE_THROWS(options.setCertificateAuthorityFile("doesNotExist.pem"));
         REQUIRE_THROWS(options.setCertificateAuthorityPath("doesNotExist"));
         REQUIRE_THROWS(options.setClientCertificate("doesNotExist.pem",
                                                     "doesNotExist.key"));
     }
-}
-
-TEST_CASE("USEEDLinkToMQTTBridge::MQTTPublisherOptions AWS IoT Core",
-          "[mqttPublisherOptions]")
-{
-    const TemporaryDirectory directory;
-    const auto certificate = directory.path / "aggnode-uvu-01.crt";
-    const auto key = directory.path / "aggnode-uvu-01.key";
-    writeFile(certificate, "certificate");
-    writeFile(key, "key");
-    MQTTPublisherOptions options;
-    REQUIRE(options.getProvider() == MQTTPublisherOptions::Provider::Generic);
-    options.setProvider(MQTTPublisherOptions::Provider::AWSIoTCore);
-    REQUIRE(options.getProvider() == MQTTPublisherOptions::Provider::AWSIoTCore);
-    REQUIRE_THROWS_AS(options.validate(), std::invalid_argument); // No host
-    options.setHost("abc123-ats.iot.us-west-2.amazonaws.com");
-    REQUIRE_THROWS_AS(options.validate(), std::invalid_argument); // No client
-    options.setClientIdentifier("aggnode-uvu-01");
-    REQUIRE_THROWS_AS(options.validate(), std::invalid_argument); // No cert
-    options.setClientCertificate(certificate, key);
-    REQUIRE_THROWS_AS(options.validate(), std::invalid_argument); // No CA
-    options.enableOSCertificates();
-    REQUIRE_NOTHROW(options.validate());
-    options.setPort(443);
-    REQUIRE_THROWS_AS(options.validate(), std::invalid_argument);
-    options.setPort(8883);
-    REQUIRE(options.getTopic() == "mseed-packets/aggnode-uvu-01");
-    // A generic broker needs none of that
-    options.setProvider(MQTTPublisherOptions::Provider::Generic);
-    options.setPort(1883);
-    REQUIRE_NOTHROW(options.validate());
 }
 
 TEST_CASE("USEEDLinkToMQTTBridge::MQTTPublisherOptions from ini",
@@ -387,15 +173,15 @@ TEST_CASE("USEEDLinkToMQTTBridge::MQTTPublisherOptions from ini",
     SECTION("Everything")
     {
         writeFile(iniFile, "[MQTT]\n"
-                           "host=abc123-ats.iot.us-west-2.amazonaws.com\n"
+                           "host=relay-a.example.org\n"
                            "port=8884\n"
                            "clientIdentifier=uuss-rm106\n"
                            "userName=someone\n"
                            "password=secret\n"
-                           "protocolVersion=5\n"
-                           "keepAlive=30\n"
-                           "reconnectDelay=2\n"
-                           "maximumReconnectDelay=20\n"
+                           "protocolVersion=3.1.1\n"
+                           "keepAliveInSeconds=30\n"
+                           "reconnectDelayInSeconds=2\n"
+                           "maximumReconnectDelayInSeconds=20\n"
                            "certificateAuthorityPath=" + directory.path.string() + "\n"
                            "useOSCertificates=true\n"
                            "certificateFile=" + certificate.string() + "\n"
@@ -403,21 +189,21 @@ TEST_CASE("USEEDLinkToMQTTBridge::MQTTPublisherOptions from ini",
                            "topic=seismic/uuss\n"
                            "qos=0\n"
                            "maximumMessagesInFlight=5\n"
-                           "maximumPayloadSize=8192\n"
-                           "maximumBatchDelayMilliseconds=250\n"
+                           "maximumPayloadSizeInBytes=8192\n"
+                           "maximumBatchDelayInMilliseconds=250\n"
                            "maximumQueuedBytes=1000000\n");
         auto options = MQTTPublisherOptions::fromInitializationFile(
                            iniFile, "MQTT", logger);
-        REQUIRE(options.getHost() == "abc123-ats.iot.us-west-2.amazonaws.com");
+        REQUIRE(options.getHost() == "relay-a.example.org");
         REQUIRE(options.getPort() == 8884);
         REQUIRE(options.getClientIdentifier() == "uuss-rm106");
         REQUIRE(options.getUserName() == "someone");
         REQUIRE(options.getPassword() == "secret");
         REQUIRE(options.getProtocolVersion()
-             == MQTTPublisherOptions::ProtocolVersion::V5);
-        REQUIRE(options.getKeepAlive() == std::chrono::seconds {30});
-        REQUIRE(options.getReconnectDelay() == std::chrono::seconds {2});
-        REQUIRE(options.getMaximumReconnectDelay() == std::chrono::seconds {20});
+             == MQTTPublisherOptions::ProtocolVersion::V311);
+        REQUIRE(options.getKeepAliveInSeconds() == std::chrono::seconds {30});
+        REQUIRE(options.getReconnectDelayInSeconds() == std::chrono::seconds {2});
+        REQUIRE(options.getMaximumReconnectDelayInSeconds() == std::chrono::seconds {20});
         REQUIRE(options.getCertificateAuthorityPath() == directory.path);
         REQUIRE(options.useOSCertificates());
         REQUIRE(options.getCertificateFile() == certificate);
@@ -427,8 +213,8 @@ TEST_CASE("USEEDLinkToMQTTBridge::MQTTPublisherOptions from ini",
         REQUIRE(options.getQualityOfService()
              == MQTTPublisherOptions::QualityOfService::AtMostOnce);
         REQUIRE(options.getMaximumMessagesInFlight() == 5);
-        REQUIRE(options.getMaximumPayloadSize() == 8192);
-        REQUIRE(options.getMaximumBatchDelay() == std::chrono::milliseconds {250});
+        REQUIRE(options.getMaximumPayloadSizeInBytes() == 8192);
+        REQUIRE(options.getMaximumBatchDelayInMilliseconds() == std::chrono::milliseconds {250});
         REQUIRE(options.getMaximumQueuedBytes() == 1000000);
         REQUIRE(log.str().empty());
     }
@@ -440,17 +226,18 @@ TEST_CASE("USEEDLinkToMQTTBridge::MQTTPublisherOptions from ini",
                            iniFile, "Bridge", logger);
         REQUIRE(options.getPort() == 8883);
         REQUIRE(options.getTopic() == "test-packets/abc");
-        REQUIRE(options.getMaximumPayloadSize() == 5120);
+        REQUIRE(options.getMaximumPayloadSizeInBytes() == 5120);
         REQUIRE(log.str().find("Bridge.qualityOfService") != std::string::npos);
     }
-    SECTION("AWS")
+    SECTION("Client certificate with relative paths")
     {
+        const auto ca = directory.path / "relay-ca.pem";
+        writeFile(ca, "ca");
         writeFile(iniFile, "[MQTT]\n"
-                           "provider=aws\n"
-                           "host=abc123-ats.iot.us-west-2.amazonaws.com\n"
+                           "host=relay-a.example.org\n"
                            "clientIdentifier=aggnode-uvu-01\n"
-                           "useOSCertificates=true\n"
                            // Relative to the ini file - not the cwd
+                           "certificateAuthorityFile=relay-ca.pem\n"
                            "certificateFile=device.pem\n"
                            "keyFile=./device.key\n");
         REQUIRE(std::filesystem::current_path() != directory.path);
@@ -460,20 +247,40 @@ TEST_CASE("USEEDLinkToMQTTBridge::MQTTPublisherOptions from ini",
              == std::filesystem::absolute(certificate).lexically_normal());
         REQUIRE(options.getKeyFile()
              == std::filesystem::absolute(key).lexically_normal());
-        REQUIRE(options.getProvider()
-             == MQTTPublisherOptions::Provider::AWSIoTCore);
+        REQUIRE(options.getCertificateAuthorityFile()
+             == std::filesystem::absolute(ca).lexically_normal());
+        REQUIRE(options.useTLS());
         REQUIRE(options.getPort() == 8883);
         REQUIRE(options.getTopic() == "mseed-packets/aggnode-uvu-01");
-        REQUIRE(options.getMaximumPayloadSize() == 5120);
+        REQUIRE(options.getMaximumPayloadSizeInBytes() == 5120);
         REQUIRE(options.getQualityOfService()
              == MQTTPublisherOptions::QualityOfService::AtLeastOnce);
         REQUIRE(log.str().empty());
     }
+    SECTION("Renamed keys")
+    {
+        for (const auto &[oldKey, newKey] :
+                 std::vector<std::pair<std::string, std::string>> {
+                     {"keepAlive", "keepAliveInSeconds"},
+                     {"reconnectDelay", "reconnectDelayInSeconds"},
+                     {"maximumReconnectDelay",
+                      "maximumReconnectDelayInSeconds"},
+                     {"maximumPayloadSize", "maximumPayloadSizeInBytes"},
+                     {"maximumBatchDelayMilliseconds",
+                      "maximumBatchDelayInMilliseconds"}})
+        {
+            CAPTURE(oldKey);
+            writeFile(iniFile, "[MQTT]\nhost=localhost\nclientIdentifier=abc\n"
+                               + oldKey + "=10\n");
+            REQUIRE_THROWS_WITH(
+                MQTTPublisherOptions::fromInitializationFile(iniFile, "MQTT",
+                                                             logger),
+                "MQTT." + oldKey + " was renamed MQTT." + newKey);
+        }
+    }
     SECTION("Invalid")
     {
         for (const std::string &body : std::vector<std::string> {
-                 "provider=azure\nhost=localhost\nclientIdentifier=abc\n",
-                 "provider=aws\nhost=localhost\nclientIdentifier=abc\nuseOSCertificates=true\n",
                  "clientIdentifier=abc\n",
                  "host=localhost\n",
                  "host=localhost\nclientIdentifier=abc\nqos=2\n",
@@ -547,23 +354,98 @@ TEST_CASE("USEEDLinkToMQTTBridge::MQTTPublisher streams to a broker",
         REQUIRE(statistics.messagesDropped == 0);
         REQUIRE(statistics.queuedBytes == 0);
     }
-    SECTION("Through the Publisher interface")
+    SECTION("MQTT 5 properties describe each message")
     {
-        Publisher &publisher = client;
+        std::vector<MiniSEEDRecord> records;
+        for (int i = 0; i < 30; ++i){records.push_back(createRecord(100 + i));}
+        for (auto record : records){client.publish(std::move(record));}
+        REQUIRE(waitFor([&]{return subscriber.getMessages().size() == 4;}));
+        client.stop();
+        const auto messages = subscriber.getMessages();
+        const auto session = messages.at(0).userProperties.at("session");
+        REQUIRE(session.size() == 32);
+        size_t recordIndex{0};
+        for (size_t i = 0; i < messages.size(); ++i)
+        {
+            CAPTURE(i);
+            const auto &message = messages[i];
+            REQUIRE(message.contentType == "application/vnd.fdsn.mseed");
+            REQUIRE(message.userProperties.at("session") == session);
+            REQUIRE(message.userProperties.at("message")
+                 == std::to_string(i + 1));
+            REQUIRE(message.userProperties.at("records-dropped") == "0");
+            REQUIRE(message.userProperties.at("seedlink-server")
+                 == "127.0.0.1:18000");
+            // One sequence number per record, in payload order
+            std::string expected;
+            const auto nRecords = message.payload.size()/512;
+            for (size_t j = 0; j < nRecords; ++j)
+            {
+                if (!expected.empty()){expected.push_back(',');}
+                expected.append(std::to_string(
+                    records.at(recordIndex).getSequenceNumber()));
+                ++recordIndex;
+            }
+            REQUIRE(message.userProperties.at("seedlink-sequences")
+                 == expected);
+        }
+        REQUIRE(recordIndex == records.size());
+    }
+    SECTION("A different SEEDLink server starts a new message")
+    {
+        auto first = createRecord(1);
+        auto second = createRecord(2, 512, "127.0.0.1:18001");
+        client.publish(std::move(first));
+        client.publish(std::move(second));
+        client.stop();
+        REQUIRE(waitFor([&]{return subscriber.getMessages().size() == 2;}));
+        const auto messages = subscriber.getMessages();
+        REQUIRE(messages.at(0).userProperties.at("seedlink-server")
+             == "127.0.0.1:18000");
+        REQUIRE(messages.at(0).userProperties.at("seedlink-sequences") == "1");
+        REQUIRE(messages.at(1).userProperties.at("seedlink-server")
+             == "127.0.0.1:18001");
+        REQUIRE(messages.at(1).userProperties.at("message") == "2");
+    }
+    SECTION("MQTT 3.1.1 sends the payload without properties")
+    {
+        client.stop();
+        auto options311 = createOptions(port);
+        options311.setClientIdentifier("mqtt311");
+        options311.setTopic(options.getTopic());
+        options311.setQualityOfService(
+            static_cast<MQTTPublisherOptions::QualityOfService> (qos));
+        options311.setProtocolVersion(
+            MQTTPublisherOptions::ProtocolVersion::V311);
+        MQTTPublisher client311(options311, createLogger(log));
+        client311.start();
+        REQUIRE(waitFor([&]{return client311.isConnected();}));
+        auto record = createRecord(7, 100);
+        const std::string expected(record.getData().begin(), record.getData().end());
+        client311.publish(std::move(record));
+        client311.stop();
+        REQUIRE(waitFor([&]{return subscriber.getMessages().size() == 1;}));
+        const auto message = subscriber.getMessages().at(0);
+        REQUIRE(message.payload == expected);
+        REQUIRE(message.userProperties.empty());
+        REQUIRE(message.contentType.empty());
+    }
+    SECTION("stop() sends the partial batch")
+    {
         auto record = createRecord(0, 100);
-        const std::string expected(record.data.begin(), record.data.end());
-        publisher.publish(std::move(record));
+        const std::string expected(record.getData().begin(), record.getData().end());
+        client.publish(std::move(record));
         // stop() sends the partial batch and waits for the acknowledgment
-        publisher.stop();
+        client.stop();
         REQUIRE(waitFor([&]{return subscriber.getPayloads().size() == 1;}));
         REQUIRE(subscriber.getPayloads().at(0) == expected);
-        REQUIRE(publisher.getStatistics().messagesConfirmed == 1);
-        REQUIRE_FALSE(publisher.isConnected());
+        REQUIRE(client.getStatistics().messagesConfirmed == 1);
+        REQUIRE_FALSE(client.isConnected());
     }
     SECTION("A partial batch is sent after the batch delay")
     {
         auto record = createRecord(0, 100);
-        const std::string expected(record.data.begin(), record.data.end());
+        const std::string expected(record.getData().begin(), record.getData().end());
         client.publish(std::move(record));
         REQUIRE(waitFor([&]{return subscriber.getPayloads().size() == 1;},
                         std::chrono::seconds {2}));
@@ -572,13 +454,13 @@ TEST_CASE("USEEDLinkToMQTTBridge::MQTTPublisher streams to a broker",
     SECTION("A large record is sent by itself")
     {
         std::vector<MiniSEEDRecord> records{createRecord(0),
-                                            createRecord(1, 10000),
+                                            createRecord(1, 16384),
                                             createRecord(2)};
         for (auto record : records){client.publish(std::move(record));}
         REQUIRE(waitFor([&]{return subscriber.getPayloads().size() == 3;}));
         auto payloads = subscriber.getPayloads();
         REQUIRE(payloads.at(0).size() == 512);
-        REQUIRE(payloads.at(1).size() == 10000);
+        REQUIRE(payloads.at(1).size() == 16384);
         REQUIRE(payloads.at(2).size() == 512);
     }
 }
@@ -626,7 +508,7 @@ TEST_CASE("USEEDLinkToMQTTBridge::MQTTPublisher caps the queue",
 {
     CapturedLog log;
     auto options = createOptions(getFreePort());
-    options.setMaximumPayloadSize(1024);
+    options.setMaximumPayloadSizeInBytes(1024);
     options.setMaximumQueuedBytes(2048);
     MQTTPublisher client(options, createLogger(log));
     client.start();

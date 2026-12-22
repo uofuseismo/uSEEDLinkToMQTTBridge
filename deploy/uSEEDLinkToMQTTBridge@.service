@@ -1,0 +1,31 @@
+# One bridge per relay.  For instance "a" the ini is
+# /etc/uSEEDLinkToMQTTBridge/a.ini and its state lives in
+# /var/lib/uSEEDLinkToMQTTBridge/a.  Install to /etc/systemd/system/ then:
+#   sudo systemctl daemon-reload
+#   sudo systemctl enable --now uSEEDLinkToMQTTBridge@a uSEEDLinkToMQTTBridge@b
+# Give each instance its own clientIdentifier and stateFile, e.g.
+#   stateFile=/var/lib/uSEEDLinkToMQTTBridge/a/state.txt
+[Unit]
+Description=SEEDLink to MQTT bridge (%i)
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=simple
+User=seedlink
+Group=seedlink
+ExecStart=/usr/local/bin/uSEEDLinkToMQTTBridge --ini=/etc/uSEEDLinkToMQTTBridge/%i.ini
+# Creates /var/lib/uSEEDLinkToMQTTBridge/%i for this instance's state file
+StateDirectory=uSEEDLinkToMQTTBridge/%i
+# The bridge exits non-zero if SEEDLink acquisition fails; restart it
+Restart=always
+RestartSec=10
+# SIGTERM flushes queued MQTT messages before exiting
+TimeoutStopSec=30
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target

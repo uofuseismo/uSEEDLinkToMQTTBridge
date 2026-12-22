@@ -1,6 +1,8 @@
 # Example configuration for uSEEDLinkToMQTTBridge.
 # Relative paths are relative to this file's directory.
-# Usage: uSEEDLinkToMQTTBridge --ini=/etc/uSEEDLinkToMQTTBridge/bridge.ini
+# Usage: uSEEDLinkToMQTTBridge --ini=/etc/uSEEDLinkToMQTTBridge/a.ini
+# For two relays run two instances (a.ini, b.ini), each with its own
+# clientIdentifier, host, and stateFile - see uSEEDLinkToMQTTBridge@.service.
 
 [General]
 applicationName=uSEEDLinkToMQTTBridge
@@ -8,21 +10,24 @@ applicationName=uSEEDLinkToMQTTBridge
 verbosity=3
 
 [MQTT]
-provider=aws
-# aws iot describe-endpoint --endpoint-type iot:Data-ATS
-host=xxxxxxxxxxxxxx-ats.iot.us-west-2.amazonaws.com
-# The AWS IoT thing name; the topic defaults to mseed-packets/<clientIdentifier>
-clientIdentifier=aggnode-example-01
-useOSCertificates=true
+# The relay (MQTT broker) to publish to
+host=relay-a.example.org
+port=8883
+# Unique on the broker; the topic defaults to mseed-packets/<clientIdentifier>
+clientIdentifier=aggnode-example-01-a
+# Mutual TLS: the CA that signed the relay's certificate, and this node's
+# certificate and key (keep the key chmod 600)
+certificateAuthorityFile=relay-ca.crt
 certificateFile=aggnode-example-01.crt
 keyFile=aggnode-example-01.key
-# Messages are sent when they reach 5 KB or after this delay
-maximumBatchDelayMilliseconds=1000
+# Messages are sent when they reach maximumPayloadSizeInBytes (5120) or after
+# this delay
+maximumBatchDelayInMilliseconds=1000
 
 [SEEDLinkClient]
 host=127.0.0.1
 port=18000
-stateFile=/var/lib/uSEEDLinkToMQTTBridge/state.txt
-stateFileUpdateInterval=30
+stateFile=/var/lib/uSEEDLinkToMQTTBridge/a/state.txt
+stateFileUpdateIntervalInPackets=30
 data_selector_1 = UU FORK ??? ?? D
 data_selector_2 = UU CTU  ??? ?? D

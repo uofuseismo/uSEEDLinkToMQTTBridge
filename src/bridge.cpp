@@ -11,7 +11,6 @@
 #include "uSEEDLinkToMQTTBridge/miniSEEDRecord.hpp"
 #include "uSEEDLinkToMQTTBridge/mqttPublisher.hpp"
 #include "uSEEDLinkToMQTTBridge/mqttPublisherOptions.hpp"
-#include "uSEEDLinkToMQTTBridge/publisher.hpp"
 #include "uSEEDLinkToMQTTBridge/seedLinkClient.hpp"
 #include "uSEEDLinkToMQTTBridge/seedLinkClientOptions.hpp"
 
@@ -21,16 +20,13 @@ class Bridge::BridgeImpl
 {
 public:
     BridgeImpl(const SEEDLinkClientOptions &seedLinkClientOptions,
-               std::unique_ptr<Publisher> &&publisher,
+               const MQTTPublisherOptions &mqttPublisherOptions,
                std::shared_ptr<spdlog::logger> logger) :
-        mPublisher(std::move(publisher)),
         mLogger(std::move(logger))
     {
-        if (mPublisher == nullptr)
-        {
-            throw std::invalid_argument("Publisher is null");
-        }
         if (mLogger == nullptr){mLogger = spdlog::default_logger();}
+        mPublisher = std::make_unique<MQTTPublisher> (mqttPublisherOptions,
+                                                      mLogger);
         // The SEEDLink thread hands every record straight to the publisher;
         // publish() only queues so this does not block acquisition.
         auto *publisherPointer = mPublisher.get();
@@ -69,6 +65,17 @@ public:
         if (!mRunning || !mAcquisition.valid()){return false;}
         return mAcquisition.wait_for(std::chrono::seconds {0})
             != std::future_status::ready;
+    }
+
+    void bridge()
+    {
+        while (mRunning)
+        {
+            // Pop queue
+
+            // Publish
+
+        }
     }
 
     void stop()
@@ -128,8 +135,8 @@ public:
 
     // Declared before the client so the client (which calls into the
     // publisher) is destroyed first.
-    std::unique_ptr<Publisher> mPublisher;
     std::shared_ptr<spdlog::logger> mLogger;
+    std::unique_ptr<MQTTPublisher> mPublisher;
     std::unique_ptr<SEEDLinkClient> mClient;
     std::future<void> mAcquisition;
     mutable std::mutex mMutex;
@@ -138,16 +145,13 @@ public:
 
 namespace
 {
-std::unique_ptr<Publisher>
-    createMQTTPublisher(const BridgeOptions &options,
-                        const std::shared_ptr<spdlog::logger> &logger)
+MQTTPublisherOptions getMQTTPublisherOptions(const BridgeOptions &options)
 {
     if (!options.hasMQTTPublisherOptions())
     {
         throw std::invalid_argument("MQTT publisher options not set");
     }
-    return std::make_unique<MQTTPublisher> (options.getMQTTPublisherOptions(),
-                                            logger);
+    return options.getMQTTPublisherOptions();
 }
 
 SEEDLinkClientOptions getSEEDLinkClientOptions(const BridgeOptions &options)
@@ -164,17 +168,8 @@ SEEDLinkClientOptions getSEEDLinkClientOptions(const BridgeOptions &options)
 Bridge::Bridge(const BridgeOptions &options,
                const std::shared_ptr<spdlog::logger> &logger) :
     pImpl(std::make_unique<BridgeImpl> (getSEEDLinkClientOptions(options),
-                                        createMQTTPublisher(options, logger),
+                                        getMQTTPublisherOptions(options),
                                         logger))
-{
-}
-
-Bridge::Bridge(const SEEDLinkClientOptions &seedLinkClientOptions,
-               std::unique_ptr<Publisher> &&publisher,
-               std::shared_ptr<spdlog::logger> logger) :
-    pImpl(std::make_unique<BridgeImpl> (seedLinkClientOptions,
-                                        std::move(publisher),
-                                        std::move(logger)))
 {
 }
 
@@ -197,7 +192,7 @@ void Bridge::stop()
 }
 
 /// Statistics
-Publisher::Statistics Bridge::getStatistics() const
+MQTTPublisher::Statistics Bridge::getStatistics() const
 {
     return pImpl->mPublisher->getStatistics();
 }
