@@ -79,7 +79,6 @@ set(LIBRARY_HEADER_FILES
     include/${PROJECT_NAME}/miniSEEDRecord.hpp
     include/${PROJECT_NAME}/mqttPublisher.hpp
     include/${PROJECT_NAME}/mqttPublisherOptions.hpp
-    include/${PROJECT_NAME}/publisher.hpp
     include/${PROJECT_NAME}/seedLinkClient.hpp
     include/${PROJECT_NAME}/seedLinkClientOptions.hpp
     include/${PROJECT_NAME}/streamSelector.hpp)
@@ -89,7 +88,6 @@ set(LIBRARY_SRC
     src/mqttPublisherOptions.cpp
     src/mqttSession.cpp
     src/miniSEEDRecord.cpp
-    src/publisher.cpp
     src/bridge.cpp
     src/bridgeOptions.cpp
     src/seedLinkClient.cpp
@@ -179,6 +177,7 @@ endif()
 if (PROJECT_IS_TOP_LEVEL AND ${BUILD_TESTS})
    message("Will build unit tests")
    add_executable(unitTests
+                  testing/bridge.cpp
                   testing/miniSEEDRecord.cpp
                   testing/seedLink.cpp
                   testing/mqttPublisher.cpp
