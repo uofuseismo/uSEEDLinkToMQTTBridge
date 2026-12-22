@@ -1,5 +1,6 @@
-# Builds, tests, and packages a static uSEEDLinkToMQTTBridge binary for
-# Debian trixie (including Raspberry Pi OS trixie) on arm64.
+# Builds, tests, and packages a static uSEEDLinkToMQTTBridge binary for each
+# target in the build matrix - currently Debian trixie (including Raspberry
+# Pi OS trixie) on arm64.
 #
 # Every push and pull request uploads the tarball as a workflow artifact.
 # Pushing a tag like v0.1.0 also attaches it to a GitHub release.
@@ -23,11 +24,19 @@ env:
 
 jobs:
   build:
-    name: debian-trixie-arm64
-    runs-on: ubuntu-24.04-arm
-    # Build on the target's distribution so the glibc the binary needs
-    # matches the agg nodes'.
-    container: debian:trixie
+    name: ${{ matrix.target }}
+    strategy:
+      fail-fast: false
+      matrix:
+        # One entry per target.  target names the cache keys and the
+        # package; image is the distribution the binary is built on, so the
+        # glibc it needs matches the deployed machines'.
+        include:
+          - target: debian-trixie-arm64
+            runner: ubuntu-24.04-arm
+            image: debian:trixie
+    runs-on: ${{ matrix.runner }}
+    container: ${{ matrix.image }}
     # Cold Conan builds of gRPC, OpenTelemetry, RocksDB, and Boost are slow
     timeout-minutes: 300
     steps:
@@ -62,7 +71,7 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: /opt/seismic-libs
-          key: seismic-libs-trixie-arm64-gcc${{ steps.compiler.outputs.version }}-libslink-${{ env.LIBSLINK_VERSION }}-libmseed-${{ env.LIBMSEED_VERSION }}
+          key: seismic-libs-${{ matrix.target }}-gcc${{ steps.compiler.outputs.version }}-libslink-${{ env.LIBSLINK_VERSION }}-libmseed-${{ env.LIBMSEED_VERSION }}
 
       - name: Build libslink and libmseed (static)
         if: steps.seismic-cache.outputs.cache-hit != 'true'
@@ -108,9 +117,9 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: ${{ env.CONAN_HOME }}/p
-          key: conan-trixie-arm64-gcc${{ steps.compiler.outputs.version }}-${{ hashFiles('conanfile.py') }}
+          key: conan-${{ matrix.target }}-gcc${{ steps.compiler.outputs.version }}-${{ hashFiles('conanfile.py') }}
           restore-keys: |
-            conan-trixie-arm64-gcc${{ steps.compiler.outputs.version }}-
+            conan-${{ matrix.target }}-gcc${{ steps.compiler.outputs.version }}-
 
       - name: Install dependencies with Conan
         run: |
@@ -165,7 +174,7 @@ jobs:
           else
             version="$(git rev-parse --short HEAD)"
           fi
-          name="uSEEDLinkToMQTTBridge-${version}-debian-trixie-arm64"
+          name="uSEEDLinkToMQTTBridge-${version}-${{ matrix.target }}"
           mkdir -p "dist/${name}"
           install -m 755 build/Release/uSEEDLinkToMQTTBridge "dist/${name}/"
           strip "dist/${name}/uSEEDLinkToMQTTBridge"

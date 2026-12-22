@@ -87,6 +87,8 @@ set(LIBRARY_HEADER_FILES
 set(LIBRARY_SRC
     src/mqttPublisher.cpp
     src/mqttPublisherOptions.cpp
+    src/mqttSession.cpp
+    src/miniSEEDRecord.cpp
     src/publisher.cpp
     src/bridge.cpp
     src/bridgeOptions.cpp
@@ -117,7 +119,8 @@ target_link_libraries(libuSEEDLinkToMQTTBridge
                               RocksDB::rocksdb
                               SEEDLink::SEEDLink
                               Threads::Threads
-                              mosquitto::libmosquitto)
+                              mosquitto::libmosquitto
+                              mseed::mseed)
 target_sources(libuSEEDLinkToMQTTBridge
                PUBLIC FILE_SET HEADERS
                       BASE_DIRS
@@ -176,6 +179,7 @@ endif()
 if (PROJECT_IS_TOP_LEVEL AND ${BUILD_TESTS})
    message("Will build unit tests")
    add_executable(unitTests
+                  testing/miniSEEDRecord.cpp
                   testing/seedLink.cpp
                   testing/mqttPublisher.cpp
                   testing/seedLinkClient.cpp)
