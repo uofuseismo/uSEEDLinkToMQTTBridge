@@ -22,9 +22,9 @@ public:
     ///                            It is kept exactly as given.
     /// @param[in] sequenceNumber  The record's SEEDLink sequence number.
     /// @throws std::invalid_argument if the server is empty or libmseed
-    ///         cannot parse the header - e.g., the data is not miniSEED, is
-    ///         shorter than the header's record length, or (for miniSEED 3)
-    ///         fails its CRC.
+    ///         cannot parse the header to get the source identifier - e.g.,
+    ///         the data is not miniSEED or is shorter than the header's
+    ///         record length.  The miniSEED 3 CRC is not checked.
     MiniSEEDRecord(const std::string &server,
                    std::vector<char> &&data,
                    uint64_t sequenceNumber);

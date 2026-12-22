@@ -59,11 +59,13 @@ TEST_CASE("USEEDLinkToMQTTBridge::MiniSEEDRecord", "[miniSEEDRecord]")
     }
 }
 
-TEST_CASE("USEEDLinkToMQTTBridge::MiniSEEDRecord checks the miniSEED 3 CRC",
+TEST_CASE("USEEDLinkToMQTTBridge::MiniSEEDRecord does not check the CRC",
           "[miniSEEDRecord]")
 {
     auto packed = packMiniSEED(4, 3, 50, 512);
     packed.back() = static_cast<char> (packed.back() ^ 0x5A); // Corrupt data
-    REQUIRE_THROWS_AS(MiniSEEDRecord("server", toVector(packed), 1),
-                      std::invalid_argument);
+    const MiniSEEDRecord record{"server", toVector(packed), 1};
+    REQUIRE(record.getSourceIdentifier() == "FDSN:UU_FORK_01_H_H_Z");
+    REQUIRE(std::string(record.getData().begin(), record.getData().end())
+         == packed);
 }

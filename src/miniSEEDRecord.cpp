@@ -20,10 +20,11 @@ MiniSEEDRecord::MiniSEEDRecord(const std::string &server,
 {
     if (mServer.empty()){throw std::invalid_argument("Server is empty");}
     if (mData.empty()){throw std::invalid_argument("Record is empty");}
-    // Parse the header only (no sample unpacking) to get the source
-    // identifier.  The data itself is forwarded as is.
+    // Parse the header only (no sample unpacking and no CRC check) to get
+    // the source identifier.  The data itself is forwarded as is; judging
+    // it is the consumer's job.
     MS3Record *record{nullptr};
-    constexpr uint32_t flags{MSF_VALIDATECRC};
+    constexpr uint32_t flags{0};
     constexpr int8_t verbose{0};
     auto rc = msr3_parse(mData.data(), mData.size(), &record, flags, verbose);
     if (rc != MS_NOERROR || record == nullptr)
