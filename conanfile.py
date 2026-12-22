@@ -17,15 +17,20 @@ class uSEEDLinkToMQTTBridgeConan(ConanFile):
                       "opentelemetry-cpp/*:with_otlp_grpc": "True",
                       "opentelemetry-cpp/*:with_abi_v2" : "True",
                       "spdlog/*:header_only" : "True",
-                      # Boost.Cobalt is unused and fails to package with
-                      # gcc 14 on trixie.  Newer recipe revisions split out
-                      # cobalt_io and cobalt_io_ssl; older ones ignore those.
-                      "boost/*:without_cobalt" : "True",
-                      "boost/*:without_cobalt_io" : "True",
-                      "boost/*:without_cobalt_io_ssl" : "True",
                       "build_tests" : "True",
                       "build_training" : "False",
                       "with_conan" : "True",}
+   # Of Boost's compiled libraries only program_options (which needs
+   # container) is used; the rest (property_tree, algorithm) is header only.  Skipping the others saves
+   # build time and avoids packaging failures like Boost.Cobalt's with gcc 14
+   # on trixie.  Options a recipe revision lacks (e.g., cobalt_io) are ignored.
+   default_options.update({f"boost/*:without_{library}": "True" for library in (
+       "atomic", "charconv", "chrono", "cobalt", "cobalt_io", "cobalt_io_ssl",
+       "context", "contract", "coroutine", "date_time",
+       "exception", "fiber", "filesystem", "graph", "iostreams", "json",
+       "locale", "log", "math", "nowide", "process", "random", "regex",
+       "serialization", "stacktrace", "system", "test", "thread", "timer",
+       "type_erasure", "url", "wave")})
    export_sources = "CMakeLists.txt", "LICENSE", "README.md", "cmake/*", "src/*", "testing/*"
    generators = "CMakeDeps", "CMakeToolchain"
 
