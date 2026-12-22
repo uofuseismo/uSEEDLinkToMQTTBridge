@@ -12,6 +12,7 @@
 #include <spdlog/logger.h>
 #include <spdlog/sinks/ostream_sink.h>
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/matchers/catch_matchers.hpp>
 
 TEST_CASE("USEEDLinkToMQTTBridge::StreamSelector",
           "[streamSelector]")
@@ -91,8 +92,8 @@ TEST_CASE("USEEDLinkToMQTTBridge::SEEDLinkClientOptions",
     {
         REQUIRE(clientOptions.getHost() == "rtserve.earthscope.org");
         REQUIRE(clientOptions.getPort() == 18000);
-        REQUIRE(clientOptions.getNetworkReconnectDelay() == std::chrono::seconds {30});
-        REQUIRE(clientOptions.getNetworkTimeOut() == std::chrono::seconds {300});
+        REQUIRE(clientOptions.getNetworkReconnectDelayInSeconds() == std::chrono::seconds {30});
+        REQUIRE(clientOptions.getNetworkTimeOutInSeconds() == std::chrono::seconds {300});
         REQUIRE(clientOptions.deleteStateFileOnStart() == false);
         REQUIRE(clientOptions.deleteStateFileOnStop() == false);
         REQUIRE(clientOptions.getStreamSelectors().empty() == true);
@@ -101,8 +102,8 @@ TEST_CASE("USEEDLinkToMQTTBridge::SEEDLinkClientOptions",
     SECTION("Invalid")
     {
         REQUIRE_THROWS(clientOptions.setHost(" "));
-        REQUIRE_THROWS(clientOptions.setNetworkTimeOut(std::chrono::seconds {-1}));
-        REQUIRE_THROWS(clientOptions.setNetworkReconnectDelay(std::chrono::seconds {-1}));
+        REQUIRE_THROWS(clientOptions.setNetworkTimeOutInSeconds(std::chrono::seconds {-1}));
+        REQUIRE_THROWS(clientOptions.setNetworkReconnectDelayInSeconds(std::chrono::seconds {-1}));
         REQUIRE_THROWS(clientOptions.getStateFile());
         REQUIRE_THROWS(clientOptions.addStreamSelector(USD::StreamSelector {}));
     }
@@ -142,8 +143,8 @@ TEST_CASE("USEEDLinkToMQTTBridge::SEEDLinkClientOptions",
 
         clientOptions.setHost(host);
         clientOptions.setPort(port);
-        clientOptions.setNetworkReconnectDelay(reconnectDelay);
-        clientOptions.setNetworkTimeOut(networkTimeOut);
+        clientOptions.setNetworkReconnectDelayInSeconds(reconnectDelay);
+        clientOptions.setNetworkTimeOutInSeconds(networkTimeOut);
         clientOptions.enableDeleteStateFileOnStart();
         clientOptions.enableDeleteStateFileOnStop();
         for (const auto &s : selectors)
@@ -152,8 +153,8 @@ TEST_CASE("USEEDLinkToMQTTBridge::SEEDLinkClientOptions",
         }
         REQUIRE(clientOptions.getHost() == host);
         REQUIRE(clientOptions.getPort() == port);
-        REQUIRE(clientOptions.getNetworkReconnectDelay() == reconnectDelay);
-        REQUIRE(clientOptions.getNetworkTimeOut() == networkTimeOut);
+        REQUIRE(clientOptions.getNetworkReconnectDelayInSeconds() == reconnectDelay);
+        REQUIRE(clientOptions.getNetworkTimeOutInSeconds() == networkTimeOut);
         REQUIRE(clientOptions.deleteStateFileOnStart() == true);
         REQUIRE(clientOptions.deleteStateFileOnStop() == true);
         auto selectorsBack = clientOptions.getStreamSelectors();
@@ -223,7 +224,7 @@ port=18001
 stateFile=STATE_DIRECTORY/sub/state.txt
 deleteStateFileOnStart=true
 deleteStateFileOnStop=true
-stateFileUpdateInterval=7
+stateFileUpdateIntervalInPackets=7
 data_selector_1 = UU FORK HH? 01 D
 data_selector_2 = WY YHB HH? 01 D | UU CTU EN? 01 D,
 )"""};
@@ -245,7 +246,7 @@ data_selector_2 = WY YHB HH? 01 D | UU CTU EN? 01 D,
         REQUIRE(std::filesystem::exists(ini.directory / "sub"));
         REQUIRE(options.deleteStateFileOnStart());
         REQUIRE(options.deleteStateFileOnStop());
-        REQUIRE(options.getStateFileUpdateInterval() == 7);
+        REQUIRE(options.getStateFileUpdateIntervalInPackets() == 7);
         auto selectors = options.getStreamSelectors();
         REQUIRE(selectors.size() == 3);
         REQUIRE(selectors.at(0).getStation() == "FORK");
@@ -314,7 +315,7 @@ data_selector_1 = UU ALP
                           std::invalid_argument);
         for (const std::string &body : std::vector<std::string> {"port=0\n",
                                        "port=65536\n",
-                                       "stateFile=./s.txt\nstateFileUpdateInterval=-1\n",
+                                       "stateFile=./s.txt\nstateFileUpdateIntervalInPackets=-1\n",
                                        "data_selector_x = UU FORK\n",
                                        "data_selector_0 = UU FORK\n",
                                        "data_selector_1 = UU FORK | UU FORK\n",
@@ -326,5 +327,16 @@ data_selector_1 = UU ALP
             REQUIRE_THROWS(USD::SEEDLinkClientOptions::fromInitializationFile(
                                ini.path, "SEEDLinkClient", logger));
         }
+    }
+    SECTION("Renamed key")
+    {
+        const TemporaryIniFile ini{"[SEEDLinkClient]\nhost=localhost\n"
+                                   "stateFile=./s.txt\n"
+                                   "stateFileUpdateInterval=30\n"};
+        REQUIRE_THROWS_WITH(
+            USD::SEEDLinkClientOptions::fromInitializationFile(
+                ini.path, "SEEDLinkClient", logger),
+            "SEEDLinkClient.stateFileUpdateInterval was renamed "
+            "SEEDLinkClient.stateFileUpdateIntervalInPackets");
     }
 }

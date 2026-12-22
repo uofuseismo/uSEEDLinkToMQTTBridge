@@ -28,6 +28,26 @@ using namespace USEEDLinkToMQTTBridge;
 
 namespace
 {
+/// Keys renamed to carry their units.  An old key is an error rather than an
+/// ignored key so a stale ini file does not quietly fall back to defaults.
+void checkRenamedKeys(const boost::property_tree::ptree &propertyTree,
+                      const std::string &sectionName,
+                      const std::map<std::string, std::string> &renamedKeys)
+{
+    auto sectionTree = propertyTree.get_child_optional(sectionName);
+    if (!sectionTree){return;}
+    for (const auto &item : *sectionTree)
+    {
+        auto renamed = renamedKeys.find(item.first);
+        if (renamed != renamedKeys.end())
+        {
+            throw std::invalid_argument(
+                std::format("{}.{} was renamed {}.{}", sectionName,
+                            renamed->first, sectionName, renamed->second));
+        }
+    }
+}
+
 /// Relative paths in an ini file are relative to the ini file's directory
 std::filesystem::path resolvePath(const std::filesystem::path &path,
                                   const std::filesystem::path &iniFile)
@@ -44,11 +64,11 @@ public:
     std::string mHost{"rtserve.earthscope.org"};
     std::filesystem::path mStateFile;
     std::vector<StreamSelector> mSelectors;
-    std::chrono::seconds mNetworkTimeOut{300};
-    std::chrono::seconds mNetworkDelay{30};
+    std::chrono::seconds mNetworkTimeOutInSeconds{300};
+    std::chrono::seconds mNetworkReconnectDelayInSeconds{30};
     bool mDeleteStateFileOnStop{false};
     bool mDeleteStateFileOnStart{false};
-    uint16_t mStateFileInterval{100};
+    uint16_t mStateFileUpdateIntervalInPackets{100};
     uint16_t mPort{18000};
 };
 
@@ -159,15 +179,15 @@ bool SEEDLinkClientOptions::hasStateFile() const noexcept
 }
 
 /// State file interval
-void SEEDLinkClientOptions::setStateFileUpdateInterval(
+void SEEDLinkClientOptions::setStateFileUpdateIntervalInPackets(
     const uint16_t interval) noexcept
 {
-    pImpl->mStateFileInterval = interval;
+    pImpl->mStateFileUpdateIntervalInPackets = interval;
 }
 
-uint16_t SEEDLinkClientOptions::getStateFileUpdateInterval() const noexcept
+uint16_t SEEDLinkClientOptions::getStateFileUpdateIntervalInPackets() const noexcept
 {
-    return pImpl->mStateFileInterval;
+    return pImpl->mStateFileUpdateIntervalInPackets;
 }
 
 void SEEDLinkClientOptions::enableDeleteStateFileOnStop() noexcept
@@ -201,34 +221,34 @@ bool SEEDLinkClientOptions::deleteStateFileOnStart() const noexcept
 }
 
 /// Network timeout
-void SEEDLinkClientOptions::setNetworkTimeOut(const std::chrono::seconds &timeOut)
+void SEEDLinkClientOptions::setNetworkTimeOutInSeconds(const std::chrono::seconds &timeOut)
 {
     if (timeOut < std::chrono::seconds {0})
     {
         throw std::invalid_argument("Network time-out cannot be negative");
     }
-    pImpl->mNetworkTimeOut = timeOut;
+    pImpl->mNetworkTimeOutInSeconds = timeOut;
 }
 
-std::chrono::seconds SEEDLinkClientOptions::getNetworkTimeOut() const noexcept
+std::chrono::seconds SEEDLinkClientOptions::getNetworkTimeOutInSeconds() const noexcept
 {
-    return pImpl->mNetworkTimeOut;
+    return pImpl->mNetworkTimeOutInSeconds;
 }
 
-void SEEDLinkClientOptions::setNetworkReconnectDelay(
+void SEEDLinkClientOptions::setNetworkReconnectDelayInSeconds(
     const std::chrono::seconds &delay)
 {
     if (delay < std::chrono::seconds {0})
     {
         throw std::invalid_argument("Network delay cannot be negative");
     }
-    pImpl->mNetworkDelay = delay;
+    pImpl->mNetworkReconnectDelayInSeconds = delay;
 }
 
 std::chrono::seconds
-    SEEDLinkClientOptions::getNetworkReconnectDelay() const noexcept
+    SEEDLinkClientOptions::getNetworkReconnectDelayInSeconds() const noexcept
 {
-    return pImpl->mNetworkDelay;
+    return pImpl->mNetworkReconnectDelayInSeconds;
 }
 
 /// Stream selectors
@@ -290,6 +310,9 @@ SEEDLinkClientOptions SEEDLinkClientOptions::fromInitializationFile(
     // Parse the initialization file
     boost::property_tree::ptree propertyTree;
     boost::property_tree::ini_parser::read_ini(iniFile.string(), propertyTree);
+    checkRenamedKeys(propertyTree, sectionName,
+                     {{"stateFileUpdateInterval",
+                       "stateFileUpdateIntervalInPackets"}});
 
     // Server
     auto host = propertyTree.get<std::string> (section + "host");
@@ -335,18 +358,18 @@ SEEDLinkClientOptions SEEDLinkClientOptions::fromInitializationFile(
         }
 
         auto stateFileUpdateInterval
-            = propertyTree.get<int> (section + "stateFileUpdateInterval",
-                                     options.getStateFileUpdateInterval());
+            = propertyTree.get<int> (section + "stateFileUpdateIntervalInPackets",
+                                     options.getStateFileUpdateIntervalInPackets());
         if (stateFileUpdateInterval < 0 ||
             stateFileUpdateInterval > std::numeric_limits<uint16_t>::max())
         {
             throw std::invalid_argument(
-                std::format("{}stateFileUpdateInterval {} must be in range "
+                std::format("{}stateFileUpdateIntervalInPackets {} must be in range "
                             "[0,{}]",
                             section, stateFileUpdateInterval,
                             std::numeric_limits<uint16_t>::max()));
         }
-        options.setStateFileUpdateInterval(
+        options.setStateFileUpdateIntervalInPackets(
             static_cast<uint16_t> (stateFileUpdateInterval));
     }
 
@@ -357,7 +380,7 @@ SEEDLinkClientOptions SEEDLinkClientOptions::fromInitializationFile(
                                           "stateFile",
                                           "deleteStateFileOnStart",
                                           "deleteStateFileOnStop",
-                                          "stateFileUpdateInterval"};
+                                          "stateFileUpdateIntervalInPackets"};
     std::map<int, std::string> selectorStrings;
     if (auto sectionTree = propertyTree.get_child_optional(sectionName))
     {

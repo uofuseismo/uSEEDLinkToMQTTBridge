@@ -254,7 +254,7 @@ SEEDLinkClientOptions createOptions(const uint16_t port)
     SEEDLinkClientOptions options;
     options.setHost("127.0.0.1");
     options.setPort(port);
-    options.setNetworkReconnectDelay(std::chrono::seconds {1});
+    options.setNetworkReconnectDelayInSeconds(std::chrono::seconds {1});
     return options;
 }
 
@@ -411,7 +411,7 @@ TEST_CASE("USEEDLinkToMQTTBridge::SEEDLinkClient state file",
         const FakeServer server(4, 2, reference);
         auto options = createOptions(server.getPort());
         options.setStateFile(stateFile);
-        options.setStateFileUpdateInterval(1);
+        options.setStateFileUpdateIntervalInPackets(1);
         options.enableDeleteStateFileOnStop();
         REQUIRE(collect(options, 3).size() == 3);
         REQUIRE_FALSE(std::filesystem::exists(stateFile));

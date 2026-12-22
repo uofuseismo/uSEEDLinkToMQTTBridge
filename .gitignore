@@ -17,3 +17,4 @@ run/
 # Conan
 CMakeUserPresets.json
 conan.lock
+scripts/certs/relay-certs/

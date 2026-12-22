@@ -80,12 +80,13 @@ public:
     [[nodiscard]] std::filesystem::path getStateFile() const;
     /// @result True indicates the state file was set.
     [[nodiscard]] bool hasStateFile() const noexcept;
-    /// @brief Controls the interval in which the state file is written.
-    /// @param[in] interval   After this many packets are written the state
-    ///                       file will be updated.
-    void setStateFileUpdateInterval(uint16_t interval) noexcept;
+    /// @brief Controls how often the state file is written.
+    /// @param[in] interval   The state file is written after every this many
+    ///                       packets are received.  0 writes it after every
+    ///                       packet.  It is always written on a clean stop.
+    void setStateFileUpdateIntervalInPackets(uint16_t interval) noexcept;
     /// @result The state file update interval in packets.  The default is 100.
-    [[nodiscard]] uint16_t getStateFileUpdateInterval() const noexcept;
+    [[nodiscard]] uint16_t getStateFileUpdateIntervalInPackets() const noexcept;
 
     /// @result True indicates the state file will be deleted during shutdown.
     /// @note This is feature only applies when \c hasStateFile() is true.
@@ -115,15 +116,15 @@ public:
     ///        connection will be reset.
     /// @param[in] timeOut  The time out in seconds.  If this is 0
     ///                     then this will be disabled.
-    void setNetworkTimeOut(const std::chrono::seconds &timeOut);
+    void setNetworkTimeOutInSeconds(const std::chrono::seconds &timeOut);
     /// @result After this many seconds the network connection be reset.
     ///         By default this is zero.
-    [[nodiscard]] std::chrono::seconds getNetworkTimeOut() const noexcept;
+    [[nodiscard]] std::chrono::seconds getNetworkTimeOutInSeconds() const noexcept;
     /// @brief The network reconnect delay in seconds.
     /// @param[in] delay  The network re-connect delay in seconds.
-    void setNetworkReconnectDelay(const std::chrono::seconds &timeOut);
+    void setNetworkReconnectDelayInSeconds(const std::chrono::seconds &timeOut);
     /// @result The network re-connect delay in seconds.
-    [[nodiscard]] std::chrono::seconds getNetworkReconnectDelay() const noexcept;
+    [[nodiscard]] std::chrono::seconds getNetworkReconnectDelayInSeconds() const noexcept;
 
     /// @brief Adds a stream selector.
     /// @param[in] selector      The selector to add.
@@ -142,7 +143,7 @@ public:
     ///        stateFile=./state.txt
     ///        deleteStateFileOnStart=false
     ///        deleteStateFileOnStop=false
-    ///        stateFileUpdateInterval=100
+    ///        stateFileUpdateIntervalInPackets=100
     ///        data_selector_1=UU FORK HH? 01 D
     ///        data_selector_2=UU CTU EN? 01 D | WY YHB HH? 01 D
     /// @param[in] iniFile  The initialization file.  Relative paths in it

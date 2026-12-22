@@ -3,6 +3,7 @@
 #include <filesystem>
 #include <format>
 #include <limits>
+#include <map>
 #include <memory>
 #include <set>
 #include <stdexcept>
@@ -25,6 +26,26 @@ std::filesystem::path resolvePath(const std::filesystem::path &path,
     if (path.empty() || path.is_absolute()){return path;}
     return (std::filesystem::absolute(iniFile).parent_path() / path)
            .lexically_normal();
+}
+
+/// Keys renamed to carry their units.  An old key is an error rather than an
+/// ignored key so a stale ini file does not quietly fall back to defaults.
+void checkRenamedKeys(const boost::property_tree::ptree &propertyTree,
+                      const std::string &sectionName,
+                      const std::map<std::string, std::string> &renamedKeys)
+{
+    auto sectionTree = propertyTree.get_child_optional(sectionName);
+    if (!sectionTree){return;}
+    for (const auto &item : *sectionTree)
+    {
+        auto renamed = renamedKeys.find(item.first);
+        if (renamed != renamedKeys.end())
+        {
+            throw std::invalid_argument(
+                std::format("{}.{} was renamed {}.{}", sectionName,
+                            renamed->first, sectionName, renamed->second));
+        }
+    }
 }
 
 void requireFile(const std::filesystem::path &file, const std::string &what)
@@ -50,16 +71,15 @@ public:
     std::filesystem::path mCertificateAuthorityPath;
     std::filesystem::path mCertificateFile;
     std::filesystem::path mKeyFile;
-    std::chrono::seconds mKeepAlive{60};
-    std::chrono::seconds mReconnectDelay{1};
-    std::chrono::seconds mMaximumReconnectDelay{60};
-    std::chrono::milliseconds mMaximumBatchDelay{1000};
+    std::chrono::seconds mKeepAliveInSeconds{60};
+    std::chrono::seconds mReconnectDelayInSeconds{1};
+    std::chrono::seconds mMaximumReconnectDelayInSeconds{60};
+    std::chrono::milliseconds mMaximumBatchDelayInMilliseconds{1000};
     int64_t mMaximumQueuedBytes{64LL*1024*1024};
-    ProtocolVersion mProtocolVersion{ProtocolVersion::V311};
-    Provider mProvider{Provider::Generic};
+    ProtocolVersion mProtocolVersion{ProtocolVersion::V5};
     QualityOfService mQualityOfService{QualityOfService::AtLeastOnce};
     int mMaximumMessagesInFlight{20};
-    int mMaximumPayloadSize{5120};
+    int mMaximumPayloadSizeInBytes{5120};
     uint16_t mPort{8883};
     bool mUseOSCertificates{false};
 };
@@ -109,18 +129,6 @@ void MQTTPublisherOptions::clear() noexcept
 /// Destructor
 MQTTPublisherOptions::~MQTTPublisherOptions() = default;
 
-/// Provider
-void MQTTPublisherOptions::setProvider(const Provider provider) noexcept
-{
-    pImpl->mProvider = provider;
-}
-
-MQTTPublisherOptions::Provider
-    MQTTPublisherOptions::getProvider() const noexcept
-{
-    return pImpl->mProvider;
-}
-
 /// Validate
 void MQTTPublisherOptions::validate() const
 {
@@ -128,28 +136,6 @@ void MQTTPublisherOptions::validate() const
     if (!hasClientIdentifier())
     {
         throw std::invalid_argument("MQTT client identifier not set");
-    }
-    if (pImpl->mProvider == Provider::AWSIoTCore)
-    {
-        if (pImpl->mCertificateFile.empty() || pImpl->mKeyFile.empty())
-        {
-            throw std::invalid_argument(
-                "AWS IoT Core requires a client certificate and key");
-        }
-        if (pImpl->mCertificateAuthorityFile.empty() &&
-            pImpl->mCertificateAuthorityPath.empty() &&
-            !pImpl->mUseOSCertificates)
-        {
-            throw std::invalid_argument(
-                "AWS IoT Core requires a certificate authority file, path, "
-                "or the OS certificates to verify the endpoint");
-        }
-        if (pImpl->mPort != 8883)
-        {
-            throw std::invalid_argument(
-                std::format("AWS IoT Core MQTT with X.509 uses port 8883 "
-                            "not {}", pImpl->mPort));
-        }
     }
 }
 
@@ -242,23 +228,23 @@ MQTTPublisherOptions::ProtocolVersion
 }
 
 /// Keep alive
-void MQTTPublisherOptions::setKeepAlive(const std::chrono::seconds &keepAlive)
+void MQTTPublisherOptions::setKeepAliveInSeconds(const std::chrono::seconds &keepAlive)
 {
     if (keepAlive < std::chrono::seconds {5} ||
         keepAlive > std::chrono::seconds {65535})
     {
         throw std::invalid_argument("Keep alive must be in [5, 65535] s");
     }
-    pImpl->mKeepAlive = keepAlive;
+    pImpl->mKeepAliveInSeconds = keepAlive;
 }
 
-std::chrono::seconds MQTTPublisherOptions::getKeepAlive() const noexcept
+std::chrono::seconds MQTTPublisherOptions::getKeepAliveInSeconds() const noexcept
 {
-    return pImpl->mKeepAlive;
+    return pImpl->mKeepAliveInSeconds;
 }
 
 /// Reconnect
-void MQTTPublisherOptions::setReconnectDelay(
+void MQTTPublisherOptions::setReconnectDelayInSeconds(
     const std::chrono::seconds &delay,
     const std::chrono::seconds &maximumDelay)
 {
@@ -271,19 +257,19 @@ void MQTTPublisherOptions::setReconnectDelay(
         throw std::invalid_argument(
             "Maximum reconnect delay cannot be less than reconnect delay");
     }
-    pImpl->mReconnectDelay = delay;
-    pImpl->mMaximumReconnectDelay = maximumDelay;
+    pImpl->mReconnectDelayInSeconds = delay;
+    pImpl->mMaximumReconnectDelayInSeconds = maximumDelay;
 }
 
-std::chrono::seconds MQTTPublisherOptions::getReconnectDelay() const noexcept
+std::chrono::seconds MQTTPublisherOptions::getReconnectDelayInSeconds() const noexcept
 {
-    return pImpl->mReconnectDelay;
+    return pImpl->mReconnectDelayInSeconds;
 }
 
 std::chrono::seconds
-    MQTTPublisherOptions::getMaximumReconnectDelay() const noexcept
+    MQTTPublisherOptions::getMaximumReconnectDelayInSeconds() const noexcept
 {
-    return pImpl->mMaximumReconnectDelay;
+    return pImpl->mMaximumReconnectDelayInSeconds;
 }
 
 /// TLS
@@ -431,34 +417,34 @@ int MQTTPublisherOptions::getMaximumMessagesInFlight() const noexcept
 }
 
 /// Batching
-void MQTTPublisherOptions::setMaximumPayloadSize(const int bytes)
+void MQTTPublisherOptions::setMaximumPayloadSizeInBytes(const int bytes)
 {
     if (bytes < 1)
     {
         throw std::invalid_argument("Maximum payload size must be positive");
     }
-    pImpl->mMaximumPayloadSize = bytes;
+    pImpl->mMaximumPayloadSizeInBytes = bytes;
 }
 
-int MQTTPublisherOptions::getMaximumPayloadSize() const noexcept
+int MQTTPublisherOptions::getMaximumPayloadSizeInBytes() const noexcept
 {
-    return pImpl->mMaximumPayloadSize;
+    return pImpl->mMaximumPayloadSizeInBytes;
 }
 
-void MQTTPublisherOptions::setMaximumBatchDelay(
+void MQTTPublisherOptions::setMaximumBatchDelayInMilliseconds(
     const std::chrono::milliseconds &delay)
 {
     if (delay < std::chrono::milliseconds {0})
     {
         throw std::invalid_argument("Maximum batch delay cannot be negative");
     }
-    pImpl->mMaximumBatchDelay = delay;
+    pImpl->mMaximumBatchDelayInMilliseconds = delay;
 }
 
 std::chrono::milliseconds
-    MQTTPublisherOptions::getMaximumBatchDelay() const noexcept
+    MQTTPublisherOptions::getMaximumBatchDelayInMilliseconds() const noexcept
 {
-    return pImpl->mMaximumBatchDelay;
+    return pImpl->mMaximumBatchDelayInMilliseconds;
 }
 
 void MQTTPublisherOptions::setMaximumQueuedBytes(const int64_t bytes)
@@ -497,24 +483,15 @@ MQTTPublisherOptions MQTTPublisherOptions::fromInitializationFile(
     boost::property_tree::ptree propertyTree;
     boost::property_tree::ini_parser::read_ini(iniFile.string(), propertyTree);
 
+    checkRenamedKeys(propertyTree, sectionName,
+                     {{"keepAlive", "keepAliveInSeconds"},
+                      {"reconnectDelay", "reconnectDelayInSeconds"},
+                      {"maximumReconnectDelay",
+                       "maximumReconnectDelayInSeconds"},
+                      {"maximumPayloadSize", "maximumPayloadSizeInBytes"},
+                      {"maximumBatchDelayMilliseconds",
+                       "maximumBatchDelayInMilliseconds"}});
     MQTTPublisherOptions options;
-    // Provider
-    auto provider
-        = propertyTree.get<std::string> (section + "provider", "generic");
-    if (provider == "aws")
-    {
-        options.setProvider(Provider::AWSIoTCore);
-    }
-    else if (provider == "generic")
-    {
-        options.setProvider(Provider::Generic);
-    }
-    else
-    {
-        throw std::invalid_argument(
-            std::format("{}provider {} must be aws or generic",
-                        section, provider));
-    }
     // Connection
     options.setHost(propertyTree.get<std::string> (section + "host"));
     auto port = propertyTree.get<int> (section + "port", options.getPort());
@@ -532,7 +509,7 @@ MQTTPublisherOptions MQTTPublisherOptions::fromInitializationFile(
     options.setPassword(
         propertyTree.get<std::string> (section + "password", ""));
     auto protocolVersion
-        = propertyTree.get<std::string> (section + "protocolVersion", "3.1.1");
+        = propertyTree.get<std::string> (section + "protocolVersion", "5");
     if (protocolVersion == "3.1.1")
     {
         options.setProtocolVersion(ProtocolVersion::V311);
@@ -547,16 +524,16 @@ MQTTPublisherOptions MQTTPublisherOptions::fromInitializationFile(
             std::format("{}protocolVersion {} must be 3.1.1 or 5",
                         section, protocolVersion));
     }
-    options.setKeepAlive(std::chrono::seconds {
-        propertyTree.get<int> (section + "keepAlive",
-                               static_cast<int> (options.getKeepAlive().count()))});
-    options.setReconnectDelay(
+    options.setKeepAliveInSeconds(std::chrono::seconds {
+        propertyTree.get<int> (section + "keepAliveInSeconds",
+                               static_cast<int> (options.getKeepAliveInSeconds().count()))});
+    options.setReconnectDelayInSeconds(
         std::chrono::seconds {
-            propertyTree.get<int> (section + "reconnectDelay",
-                static_cast<int> (options.getReconnectDelay().count()))},
+            propertyTree.get<int> (section + "reconnectDelayInSeconds",
+                static_cast<int> (options.getReconnectDelayInSeconds().count()))},
         std::chrono::seconds {
-            propertyTree.get<int> (section + "maximumReconnectDelay",
-                static_cast<int> (options.getMaximumReconnectDelay().count()))});
+            propertyTree.get<int> (section + "maximumReconnectDelayInSeconds",
+                static_cast<int> (options.getMaximumReconnectDelayInSeconds().count()))});
 
     // TLS
     auto caFile
@@ -608,27 +585,26 @@ MQTTPublisherOptions MQTTPublisherOptions::fromInitializationFile(
                                options.getMaximumMessagesInFlight()));
 
     // Batching
-    options.setMaximumPayloadSize(
-        propertyTree.get<int> (section + "maximumPayloadSize",
-                               options.getMaximumPayloadSize()));
-    options.setMaximumBatchDelay(std::chrono::milliseconds {
-        propertyTree.get<int64_t> (section + "maximumBatchDelayMilliseconds",
-                                   options.getMaximumBatchDelay().count())});
+    options.setMaximumPayloadSizeInBytes(
+        propertyTree.get<int> (section + "maximumPayloadSizeInBytes",
+                               options.getMaximumPayloadSizeInBytes()));
+    options.setMaximumBatchDelayInMilliseconds(std::chrono::milliseconds {
+        propertyTree.get<int64_t> (section + "maximumBatchDelayInMilliseconds",
+                                   options.getMaximumBatchDelayInMilliseconds().count())});
     options.setMaximumQueuedBytes(
         propertyTree.get<int64_t> (section + "maximumQueuedBytes",
                                    options.getMaximumQueuedBytes()));
 
     // Flag typos
-    const std::set<std::string> knownKeys{"provider",
-                                          "host",
+    const std::set<std::string> knownKeys{"host",
                                           "port",
                                           "clientIdentifier",
                                           "userName",
                                           "password",
                                           "protocolVersion",
-                                          "keepAlive",
-                                          "reconnectDelay",
-                                          "maximumReconnectDelay",
+                                          "keepAliveInSeconds",
+                                          "reconnectDelayInSeconds",
+                                          "maximumReconnectDelayInSeconds",
                                           "certificateAuthorityFile",
                                           "certificateAuthorityPath",
                                           "useOSCertificates",
@@ -638,8 +614,8 @@ MQTTPublisherOptions MQTTPublisherOptions::fromInitializationFile(
                                           "topicPrefix",
                                           "qos",
                                           "maximumMessagesInFlight",
-                                          "maximumPayloadSize",
-                                          "maximumBatchDelayMilliseconds",
+                                          "maximumPayloadSizeInBytes",
+                                          "maximumBatchDelayInMilliseconds",
                                           "maximumQueuedBytes"};
     if (auto sectionTree = propertyTree.get_child_optional(sectionName))
     {

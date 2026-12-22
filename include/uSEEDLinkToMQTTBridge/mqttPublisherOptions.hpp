@@ -26,20 +26,14 @@ public:
         V5    /*!< MQTT 5. */
     };
     /// @brief The delivery guarantee.
-    /// @note AWS IoT Core does not support exactly once (QoS 2); it
-    ///       disconnects clients that use it.
+    /// @note Exactly once (QoS 2) is not offered.  Consumers must remove
+    ///       duplicates anyway (e.g., across two relays) so at least once
+    ///       is sufficient - see docs/message-format.md.
     enum class QualityOfService
     {
         AtMostOnce = 0,  /*!< Fire and forget. */
         AtLeastOnce = 1  /*!< Resent until acknowledged.  Duplicates
                               are possible. */
-    };
-    /// @brief The broker's operator.  This sets defaults and adds checks.
-    enum class Provider
-    {
-        Generic,   /*!< Any MQTT broker - e.g., a local mosquitto. */
-        AWSIoTCore /*!< AWS IoT Core.  Requires an X.509 client certificate
-                        on port 8883. */
     };
 public:
     /// @name Constructors
@@ -65,13 +59,7 @@ public:
     /// @name Connection
     /// @{
 
-    /// @brief Sets the broker's operator.
-    void setProvider(Provider provider) noexcept;
-    /// @result The broker's operator.  By default this is generic.
-    [[nodiscard]] Provider getProvider() const noexcept;
-
-    /// @brief Sets the broker's host - e.g., the AWS IoT Core endpoint
-    ///        from aws iot describe-endpoint --endpoint-type iot:Data-ATS
+    /// @brief Sets the broker's host - e.g., relay-a.example.org.
     /// @throws std::invalid_argument if the host is empty.
     void setHost(const std::string &host);
     /// @result The broker's host.
@@ -86,8 +74,9 @@ public:
     /// @result The broker's port.  By default this is 8883 (MQTT over TLS).
     [[nodiscard]] uint16_t getPort() const noexcept;
 
-    /// @brief Sets the client identifier.  For AWS IoT Core this is the
-    ///        thing name and must be allowed by the iot:Connect policy.
+    /// @brief Sets the client identifier.  This must be unique on the
+    ///        broker - e.g., aggnode-uvu-01-a.  It is also the default
+    ///        topic's last level.
     /// @throws std::invalid_argument if the identifier is empty.
     void setClientIdentifier(const std::string &identifier);
     /// @result The client identifier.
@@ -96,38 +85,41 @@ public:
     /// @result True indicates the client identifier was set.
     [[nodiscard]] bool hasClientIdentifier() const noexcept;
 
-    /// @brief Sets the user name.  This is not used with AWS IoT Core
-    ///        X.509 authentication.
+    /// @brief Sets the user name.  This is typically not needed when
+    ///        authenticating with an X.509 client certificate.
     void setUserName(const std::string &userName);
     /// @result The user name.  This is empty by default.
     [[nodiscard]] std::string getUserName() const noexcept;
-    /// @brief Sets the password - e.g., a SAS token.  This is not required
-    ///        when authenticating with an X.509 certificate.
+    /// @brief Sets the password.  This is typically not needed when
+    ///        authenticating with an X.509 client certificate.
     void setPassword(const std::string &password);
     /// @result The password.  This is empty by default.
     [[nodiscard]] std::string getPassword() const noexcept;
 
     /// @brief Sets the protocol version.
+    /// @note Only MQTT 5 messages carry the properties (session, message
+    ///       number, SEEDLink sequence numbers) that let consumers detect
+    ///       gaps and duplicates - see docs/message-format.md.
     void setProtocolVersion(ProtocolVersion version) noexcept;
-    /// @result The protocol version.  By default this is MQTT 3.1.1.
+    /// @result The protocol version.  By default this is MQTT 5.
     [[nodiscard]] ProtocolVersion getProtocolVersion() const noexcept;
 
     /// @brief Sets the keep alive interval.
     /// @throws std::invalid_argument if this is not in the range [5, 65535].
-    void setKeepAlive(const std::chrono::seconds &keepAlive);
+    void setKeepAliveInSeconds(const std::chrono::seconds &keepAlive);
     /// @result The keep alive interval.  By default this is 60 seconds.
-    [[nodiscard]] std::chrono::seconds getKeepAlive() const noexcept;
+    [[nodiscard]] std::chrono::seconds getKeepAliveInSeconds() const noexcept;
 
     /// @brief Sets the reconnect delay.  The delay doubles on each failed
     ///        attempt until the maximum is reached.
     /// @throws std::invalid_argument if the delay is not positive or the
     ///         maximum is less than the delay.
-    void setReconnectDelay(const std::chrono::seconds &delay,
+    void setReconnectDelayInSeconds(const std::chrono::seconds &delay,
                            const std::chrono::seconds &maximumDelay);
     /// @result The initial reconnect delay.  By default this is 1 second.
-    [[nodiscard]] std::chrono::seconds getReconnectDelay() const noexcept;
+    [[nodiscard]] std::chrono::seconds getReconnectDelayInSeconds() const noexcept;
     /// @result The maximum reconnect delay.  By default this is 60 seconds.
-    [[nodiscard]] std::chrono::seconds getMaximumReconnectDelay() const noexcept;
+    [[nodiscard]] std::chrono::seconds getMaximumReconnectDelayInSeconds() const noexcept;
     /// @}
 
     /// @name Transport Layer Security
@@ -207,18 +199,18 @@ public:
     /// @brief Records are concatenated into a message until adding another
     ///        record would exceed this size.  A record larger than this is
     ///        sent by itself.
-    /// @note AWS IoT Core meters messages in 5 KB increments.
     /// @throws std::invalid_argument if this is not positive.
-    void setMaximumPayloadSize(int bytes);
-    /// @result The maximum payload size in bytes.  By default this is 5120.
-    [[nodiscard]] int getMaximumPayloadSize() const noexcept;
+    void setMaximumPayloadSizeInBytes(int bytes);
+    /// @result The maximum payload size in bytes.  By default this is 5120,
+    ///         i.e., ten 512 byte records.
+    [[nodiscard]] int getMaximumPayloadSizeInBytes() const noexcept;
 
     /// @brief A partial batch is sent once its oldest record has waited
     ///        this long.
     /// @throws std::invalid_argument if this is negative.
-    void setMaximumBatchDelay(const std::chrono::milliseconds &delay);
+    void setMaximumBatchDelayInMilliseconds(const std::chrono::milliseconds &delay);
     /// @result The maximum batch delay.  By default this is 1 second.
-    [[nodiscard]] std::chrono::milliseconds getMaximumBatchDelay() const noexcept;
+    [[nodiscard]] std::chrono::milliseconds getMaximumBatchDelayInMilliseconds() const noexcept;
 
     /// @brief Caps the bytes held in memory while waiting for the broker
     ///        (e.g., during an outage).  Past this new messages are dropped.
@@ -228,24 +220,22 @@ public:
     [[nodiscard]] int64_t getMaximumQueuedBytes() const noexcept;
     /// @}
 
-    /// @brief Checks that the options are complete and consistent - e.g., a
-    ///        host and client identifier are set and, for AWS IoT Core, a
-    ///        client certificate and port 8883 are used.
+    /// @brief Checks that the options are complete - i.e., a host and client
+    ///        identifier are set.
     /// @throws std::invalid_argument describing the first problem found.
     void validate() const;
 
     /// @brief Loads the options from an initialization file.  For example:
     ///        [MQTT]
-    ///        provider=aws
-    ///        host=xxxxxxxxxxxxxx-ats.iot.us-west-2.amazonaws.com
+    ///        host=relay-a.example.org
     ///        port=8883
-    ///        clientIdentifier=aggnode-uvu-01
-    ///        useOSCertificates=true
-    ///        certificateFile=/path/to/aggnode-uvu-01.crt
-    ///        keyFile=/path/to/aggnode-uvu-01.key
+    ///        clientIdentifier=aggnode-uvu-01-a
+    ///        certificateAuthorityFile=relay-ca.crt
+    ///        certificateFile=aggnode-uvu-01.crt
+    ///        keyFile=aggnode-uvu-01.key
     ///        qos=1
-    ///        maximumBatchDelayMilliseconds=1000
-    ///        The topic is then mseed-packets/aggnode-uvu-01.
+    ///        maximumBatchDelayInMilliseconds=1000
+    ///        The topic is then mseed-packets/aggnode-uvu-01-a.
     /// @param[in] iniFile  The initialization file.  Relative paths in it
     ///                     are relative to the file's directory.
     /// @param[in] section  The section with the MQTT options.
