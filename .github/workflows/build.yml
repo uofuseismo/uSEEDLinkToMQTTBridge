@@ -141,8 +141,9 @@ jobs:
           mkdir -p "dist/${name}"
           install -m 755 build/Release/uSEEDLinkToMQTTBridge "dist/${name}/"
           strip "dist/${name}/uSEEDLinkToMQTTBridge"
-          cp LICENSE README.md deploy/bridge.ini.example \
-             deploy/uSEEDLinkToMQTTBridge.service "dist/${name}/"
+          cp LICENSE README.md docs/message-format.md \
+             deploy/bridge.ini.example deploy/uSEEDLinkToMQTTBridge.service \
+             "deploy/uSEEDLinkToMQTTBridge@.service" "dist/${name}/"
           tar -C dist -czf "dist/${name}.tar.gz" "${name}"
           (cd dist && sha256sum "${name}.tar.gz" > "${name}.tar.gz.sha256")
           echo "name=${name}" >> "$GITHUB_OUTPUT"
