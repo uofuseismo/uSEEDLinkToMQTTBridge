@@ -47,7 +47,7 @@ struct MQTTSessionSettings
     // Batching
     int maximumPayloadSizeInBytes{5120};
     std::chrono::milliseconds maximumBatchDelayInMilliseconds{1000};
-    int64_t maximumQueuedBytes{64LL*1024*1024};
+    int64_t maximumQueueSizeInBytes{64LL*1024*1024};
 };
 
 /// @class MQTTSession "mqttSession.hpp"
@@ -71,6 +71,8 @@ public:
     void stop(const std::chrono::milliseconds &drainTime);
     /// @brief Queues a record.  Thread safe and does not block on the network.
     void add(MiniSEEDRecord &&record);
+    /// @brief Counts records dropped before they reached \c add().
+    void reportDroppedRecords(uint64_t nRecords);
     [[nodiscard]] bool isConnected() const noexcept;
     [[nodiscard]] MQTTPublisher::Statistics getStatistics() const;
     /// @result The random identifier of this session that is sent with

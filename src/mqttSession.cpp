@@ -370,14 +370,26 @@ public:
         mConnected = false;
     }
 
-    /// Queues a batch until libmosquitto will take it.  Assumes the mutex
-    /// is held.
+    /// Queues a batch until libmosquitto will take it.  When the queue is
+    /// full the oldest waiting batches are purged so the newest data gets
+    /// through.  Batches libmosquitto already has (awaiting acknowledgment)
+    /// cannot be purged; if they alone fill the queue the new batch is
+    /// dropped.  Assumes the mutex is held.
     void enqueue(Batch &&batch)
     {
         const auto size = static_cast<int64_t> (batch.payload.size());
-        if (mStatistics.queuedBytes + size > mSettings.maximumQueuedBytes)
+        while (mStatistics.queuedBytes + size > mSettings.maximumQueueSizeInBytes &&
+               !mPending.empty())
         {
-            drop(batch, "the queue is full");
+            const auto &oldest = mPending.front();
+            mStatistics.queuedBytes
+                -= static_cast<int64_t> (oldest.payload.size());
+            drop(oldest, "the queue is full; purging the oldest");
+            mPending.pop_front();
+        }
+        if (mStatistics.queuedBytes + size > mSettings.maximumQueueSizeInBytes)
+        {
+            drop(batch, "the queue is full of unacknowledged messages");
             return;
         }
         mStatistics.queuedBytes += size;
@@ -535,6 +547,13 @@ public:
         }
     }
 
+    void reportDroppedRecords(const uint64_t nRecords)
+    {
+        const std::scoped_lock lock(mMutex);
+        mStatistics.recordsReceived += nRecords;
+        mStatistics.recordsDropped += nRecords;
+    }
+
     void add(MiniSEEDRecord &&record)
     {
         {
@@ -673,6 +692,11 @@ void MQTTSession::stop(const std::chrono::milliseconds &drainTime)
 void MQTTSession::add(MiniSEEDRecord &&record)
 {
     pImpl->add(std::move(record));
+}
+
+void MQTTSession::reportDroppedRecords(const uint64_t nRecords)
+{
+    pImpl->reportDroppedRecords(nRecords);
 }
 
 bool MQTTSession::isConnected() const noexcept

@@ -13,6 +13,7 @@ public:
     MQTTPublisherOptions mMQTTPublisherOptions;
     SEEDLinkClientOptions mSEEDLinkClientOptions;
     bool mHasMQTTPublisherOptions{false};
+    int mMaximumQueueLengthInRecords{10000};
     bool mHasSEEDLinkClientOptions{false};
 };
 
@@ -70,6 +71,21 @@ MQTTPublisherOptions BridgeOptions::getMQTTPublisherOptions() const
 bool BridgeOptions::hasMQTTPublisherOptions() const noexcept
 {
     return pImpl->mHasMQTTPublisherOptions;
+}
+
+/// Queue length
+void BridgeOptions::setMaximumQueueLengthInRecords(const int length)
+{
+    if (length < 1)
+    {
+        throw std::invalid_argument("Maximum queue length must be positive");
+    }
+    pImpl->mMaximumQueueLengthInRecords = length;
+}
+
+int BridgeOptions::getMaximumQueueLengthInRecords() const noexcept
+{
+    return pImpl->mMaximumQueueLengthInRecords;
 }
 
 /// SEEDLink client options

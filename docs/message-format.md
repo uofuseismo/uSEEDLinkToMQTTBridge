@@ -41,7 +41,7 @@ but **none of these properties**.
 | Content type | MQTT 5 content type | `application/vnd.fdsn.mseed` | The IANA media type for miniSEED (versions 2 and 3). |
 | `session` | user property | `5f0c9a…` (32 hex characters) | Random ID chosen when the bridge starts. A new value means the publisher restarted. |
 | `message` | user property | `1`, `2`, `3`, … | Message number within the session. It increases by exactly one for each message the publisher sent. |
-| `records-dropped` | user property | `0` | Running total, for this session, of records the publisher discarded before sending, e.g. because its queue was full. |
+| `records-dropped` | user property | `0` | Running total, for this session, of records discarded before sending, e.g. purged because a queue was full. |
 | `seedlink-server` | user property | `127.0.0.1:18000` | The SEEDLink server the records came from. Sequence numbers are only meaningful relative to this server. |
 | `seedlink-sequences` | user property | `88123,88131,88140` | The SEEDLink sequence number of each record, in payload order. |
 
@@ -70,10 +70,13 @@ but **none of these properties**.
   whatever the data logger produced; across records, use the record times.
 - A message is sent when it is full or when `maximumBatchDelayInMilliseconds`
   (default 1000) has passed since its first record.
-- Messages are held in memory only. Records are lost if the publisher's
-  queue (`maximumQueuedBytes`) fills while the relay is unreachable, or if
-  the process exits before the relay acknowledges them. Both cases are
-  logged and counted.
+- Messages are held in memory only, in two bounded queues: records waiting
+  between SEEDLink and the publisher (`General.maximumQueueLengthInRecords`,
+  default 10000) and messages waiting for the relay (`MQTT.maximumQueueSizeInBytes`,
+  default 64 MiB). When either fills, the **oldest** waiting data is purged so
+  the newest gets through. Records are also lost if the process exits before
+  the relay acknowledges them. All of these are logged and counted in
+  `records-dropped`.
 
 ## Two relays
 

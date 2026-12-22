@@ -8,6 +8,9 @@
 applicationName=uSEEDLinkToMQTTBridge
 # 0 critical, 1 error, 2 warning, 3 info, 4 debug
 verbosity=3
+# Records that may wait between SEEDLink and MQTT; when full the oldest are
+# purged
+maximumQueueLengthInRecords=10000
 
 [MQTT]
 # The relay (MQTT broker) to publish to

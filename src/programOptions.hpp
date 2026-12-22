@@ -41,6 +41,10 @@ public:
         if (applicationName.empty()){applicationName = APPLICATION_NAME;}
         verbosity
             = propertyTree.get<int> ("General.verbosity", verbosity);
+        bridgeOptions.setMaximumQueueLengthInRecords(
+            propertyTree.get<int> ("General.maximumQueueLengthInRecords",
+                                   bridgeOptions
+                                      .getMaximumQueueLengthInRecords()));
 
         bridgeOptions.setSEEDLinkClientOptions(
             SEEDLinkClientOptions::fromInitializationFile(iniFile,

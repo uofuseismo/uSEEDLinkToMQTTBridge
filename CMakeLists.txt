@@ -177,6 +177,7 @@ endif()
 if (PROJECT_IS_TOP_LEVEL AND ${BUILD_TESTS})
    message("Will build unit tests")
    add_executable(unitTests
+                  testing/boundedQueue.cpp
                   testing/bridge.cpp
                   testing/miniSEEDRecord.cpp
                   testing/seedLink.cpp

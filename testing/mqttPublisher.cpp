@@ -119,7 +119,7 @@ TEST_CASE("USEEDLinkToMQTTBridge::MQTTPublisherOptions", "[mqttPublisherOptions]
         REQUIRE(options.getMaximumPayloadSizeInBytes() == 5120);
         REQUIRE(options.getTopicPrefix() == "mseed-packets");
         REQUIRE(options.getMaximumBatchDelayInMilliseconds() == std::chrono::seconds {1});
-        REQUIRE(options.getMaximumQueuedBytes() == 64*1024*1024);
+        REQUIRE(options.getMaximumQueueSizeInBytes() == 64*1024*1024);
         REQUIRE(options.getMaximumMessagesInFlight() == 20);
         REQUIRE_FALSE(options.useTLS());
         REQUIRE_THROWS(options.getTopic());
@@ -149,7 +149,7 @@ TEST_CASE("USEEDLinkToMQTTBridge::MQTTPublisherOptions", "[mqttPublisherOptions]
         REQUIRE_THROWS(options.setReconnectDelayInSeconds(std::chrono::seconds {5},
                                                  std::chrono::seconds {1}));
         REQUIRE_THROWS(options.setMaximumPayloadSizeInBytes(0));
-        REQUIRE_THROWS(options.setMaximumQueuedBytes(0));
+        REQUIRE_THROWS(options.setMaximumQueueSizeInBytes(0));
         REQUIRE_THROWS(options.setMaximumMessagesInFlight(0));
         REQUIRE_THROWS(options.setMaximumBatchDelayInMilliseconds(std::chrono::milliseconds {-1}));
         REQUIRE_THROWS(options.setCertificateAuthorityFile("doesNotExist.pem"));
@@ -191,7 +191,7 @@ TEST_CASE("USEEDLinkToMQTTBridge::MQTTPublisherOptions from ini",
                            "maximumMessagesInFlight=5\n"
                            "maximumPayloadSizeInBytes=8192\n"
                            "maximumBatchDelayInMilliseconds=250\n"
-                           "maximumQueuedBytes=1000000\n");
+                           "maximumQueueSizeInBytes=1000000\n");
         auto options = MQTTPublisherOptions::fromInitializationFile(
                            iniFile, "MQTT", logger);
         REQUIRE(options.getHost() == "relay-a.example.org");
@@ -215,7 +215,7 @@ TEST_CASE("USEEDLinkToMQTTBridge::MQTTPublisherOptions from ini",
         REQUIRE(options.getMaximumMessagesInFlight() == 5);
         REQUIRE(options.getMaximumPayloadSizeInBytes() == 8192);
         REQUIRE(options.getMaximumBatchDelayInMilliseconds() == std::chrono::milliseconds {250});
-        REQUIRE(options.getMaximumQueuedBytes() == 1000000);
+        REQUIRE(options.getMaximumQueueSizeInBytes() == 1000000);
         REQUIRE(log.str().empty());
     }
     SECTION("Minimal with unknown key")
@@ -267,7 +267,8 @@ TEST_CASE("USEEDLinkToMQTTBridge::MQTTPublisherOptions from ini",
                       "maximumReconnectDelayInSeconds"},
                      {"maximumPayloadSize", "maximumPayloadSizeInBytes"},
                      {"maximumBatchDelayMilliseconds",
-                      "maximumBatchDelayInMilliseconds"}})
+                      "maximumBatchDelayInMilliseconds"},
+                     {"maximumQueuedBytes", "maximumQueueSizeInBytes"}})
         {
             CAPTURE(oldKey);
             writeFile(iniFile, "[MQTT]\nhost=localhost\nclientIdentifier=abc\n"
@@ -395,6 +396,8 @@ TEST_CASE("USEEDLinkToMQTTBridge::MQTTPublisher streams to a broker",
     {
         auto first = createRecord(1);
         auto second = createRecord(2, 512, "127.0.0.1:18001");
+        // stop() only drains for a few seconds, so connect first
+        REQUIRE(waitFor([&]{return client.isConnected();}));
         client.publish(std::move(first));
         client.publish(std::move(second));
         client.stop();
@@ -509,7 +512,7 @@ TEST_CASE("USEEDLinkToMQTTBridge::MQTTPublisher caps the queue",
     CapturedLog log;
     auto options = createOptions(getFreePort());
     options.setMaximumPayloadSizeInBytes(1024);
-    options.setMaximumQueuedBytes(2048);
+    options.setMaximumQueueSizeInBytes(2048);
     MQTTPublisher client(options, createLogger(log));
     client.start();
     for (int i = 0; i < 5; ++i){client.publish(createRecord(i, 1024));}
@@ -522,13 +525,53 @@ TEST_CASE("USEEDLinkToMQTTBridge::MQTTPublisher caps the queue",
     REQUIRE(statistics.messagesDropped == 3);
     REQUIRE(statistics.recordsDropped == 3);
     REQUIRE(statistics.queuedBytes == 2048);
-    REQUIRE(log.str().find("the queue is full") != std::string::npos);
+    REQUIRE(log.str().find("purging the oldest") != std::string::npos);
     // Stopping with nothing to talk to doesn't hang
     const auto start = std::chrono::steady_clock::now();
     client.stop(std::chrono::milliseconds {100});
     REQUIRE(std::chrono::steady_clock::now() - start < std::chrono::seconds {3});
     REQUIRE(log.str().find("Stopping with 2 unacknowledged") != std::string::npos);
 }
+
+#ifdef MOSQUITTO_BROKER
+TEST_CASE("USEEDLinkToMQTTBridge::MQTTPublisher keeps the newest messages",
+          "[mqttPublisher]")
+{
+    const TemporaryDirectory directory;
+    const auto port = getFreePort();
+    CapturedLog log;
+    auto options = createOptions(port);
+    options.setMaximumPayloadSizeInBytes(1024);
+    options.setMaximumQueueSizeInBytes(2048);
+    // Long enough that the subscriber is ready before the publisher retries
+    options.setReconnectDelayInSeconds(std::chrono::seconds {3},
+                                       std::chrono::seconds {3});
+    MQTTPublisher client(options, createLogger(log));
+    client.start();
+    std::vector<MiniSEEDRecord> records;
+    for (int i = 0; i < 5; ++i){records.push_back(createRecord(i, 1024));}
+    for (auto record : records){client.publish(std::move(record));}
+    // e.g., the bridge's queue purged some
+    client.reportDroppedRecords(4);
+    REQUIRE(waitFor([&]
+            {
+                return client.getStatistics().messagesDropped == 3;
+            }));
+    REQUIRE(client.getStatistics().recordsReceived == 9);
+    REQUIRE(client.getStatistics().recordsDropped == 7);
+
+    const Broker broker(directory.path, port);
+    const Subscriber subscriber(port, options.getTopic());
+    REQUIRE(waitFor([&]{return subscriber.getMessages().size() == 2;}));
+    const auto messages = subscriber.getMessages();
+    for (size_t i = 0; i < messages.size(); ++i)
+    {
+        const auto &data = records.at(3 + i).getData();
+        REQUIRE(messages[i].payload == std::string(data.begin(), data.end()));
+        REQUIRE(messages[i].userProperties.at("records-dropped") == "7");
+    }
+}
+#endif
 
 #ifdef OPENSSL_EXECUTABLE
 TEST_CASE("USEEDLinkToMQTTBridge::MQTTPublisher with X.509 client certificates",

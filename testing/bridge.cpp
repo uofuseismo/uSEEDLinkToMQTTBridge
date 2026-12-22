@@ -108,3 +108,15 @@ TEST_CASE("USEEDLinkToMQTTBridge::Bridge requires both options", "[bridge]")
     REQUIRE_THROWS_AS(Bridge(noSEEDLink, createLogger()),
                       std::invalid_argument);
 }
+
+TEST_CASE("USEEDLinkToMQTTBridge::BridgeOptions queue length", "[bridge]")
+{
+    BridgeOptions options;
+    REQUIRE(options.getMaximumQueueLengthInRecords() == 10000);
+    options.setMaximumQueueLengthInRecords(5);
+    REQUIRE(options.getMaximumQueueLengthInRecords() == 5);
+    REQUIRE_THROWS_AS(options.setMaximumQueueLengthInRecords(0),
+                      std::invalid_argument);
+    const BridgeOptions copy{options};
+    REQUIRE(copy.getMaximumQueueLengthInRecords() == 5);
+}

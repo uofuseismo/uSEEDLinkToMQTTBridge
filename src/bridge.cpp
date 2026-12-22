@@ -1,12 +1,17 @@
 #include <chrono>
+#include <cstddef>
+#include <cstdint>
+#include <deque>
 #include <exception>
 #include <future>
 #include <memory>
 #include <mutex>
 #include <stdexcept>
+#include <thread>
 #include <utility>
 #include <spdlog/spdlog.h>
 #include "uSEEDLinkToMQTTBridge/bridge.hpp"
+#include "boundedQueue.hpp"
 #include "uSEEDLinkToMQTTBridge/bridgeOptions.hpp"
 #include "uSEEDLinkToMQTTBridge/miniSEEDRecord.hpp"
 #include "uSEEDLinkToMQTTBridge/mqttPublisher.hpp"
@@ -21,24 +26,80 @@ class Bridge::BridgeImpl
 public:
     BridgeImpl(const SEEDLinkClientOptions &seedLinkClientOptions,
                const MQTTPublisherOptions &mqttPublisherOptions,
+               const int maximumQueueLengthInRecords,
                std::shared_ptr<spdlog::logger> logger) :
-        mLogger(std::move(logger))
+        mLogger(std::move(logger)),
+        mQueue(static_cast<size_t> (maximumQueueLengthInRecords))
     {
         if (mLogger == nullptr){mLogger = spdlog::default_logger();}
         mPublisher = std::make_unique<MQTTPublisher> (mqttPublisherOptions,
                                                       mLogger);
-        // The SEEDLink thread hands every record straight to the publisher;
-        // publish() only queues so this does not block acquisition.
-        auto *publisherPointer = mPublisher.get();
+        // The SEEDLink thread only appends to the queue; the publishing
+        // thread (bridge()) hands the records to the publisher.
         mClient = std::make_unique<SEEDLinkClient>
         (
-            [publisherPointer](MiniSEEDRecord &&record)
+            [this](MiniSEEDRecord &&record)
             {
-                publisherPointer->publish(std::move(record));
+                mQueue.push(std::move(record));
             },
             seedLinkClientOptions,
             mLogger
         );
+    }
+
+    /// The publishing thread: takes records off the queue and publishes
+    /// them.  Records the queue purged are reported to the publisher so
+    /// they show up in records-dropped.
+    void bridge()
+    {
+        std::deque<MiniSEEDRecord> work;
+        bool purging{false};
+        uint64_t nPurged{0};
+        while (mQueue.waitAndTakeAll(work, nPurged))
+        {
+            if (nPurged > 0)
+            {
+                mPublisher->reportDroppedRecords(nPurged);
+                if (!purging)
+                {
+                    SPDLOG_LOGGER_WARN(mLogger,
+                        "Bridge queue is full ({} records); purging the "
+                        "oldest records", mQueue.getMaximumLength());
+                    purging = true;
+                }
+            }
+            else if (purging && !work.empty())
+            {
+                SPDLOG_LOGGER_INFO(mLogger, "Bridge queue caught up");
+                purging = false;
+            }
+            for (auto &record : work)
+            {
+                try
+                {
+                    mPublisher->publish(std::move(record));
+                }
+                catch (const std::exception &e)
+                {
+                    SPDLOG_LOGGER_WARN(mLogger,
+                                       "Failed to publish record because {}",
+                                       e.what());
+                }
+            }
+        }
+    }
+
+    void startPublishing()
+    {
+        mQueue.open();
+        mPublishThread = std::thread(&BridgeImpl::bridge, this);
+    }
+
+    /// Publishes what is queued and joins the publishing thread
+    void stopPublishing()
+    {
+        mQueue.close();
+        if (mPublishThread.joinable()){mPublishThread.join();}
     }
 
     void start()
@@ -46,12 +107,14 @@ public:
         const std::scoped_lock lock(mMutex);
         if (mRunning){throw std::runtime_error("Bridge already running");}
         mPublisher->start();
+        startPublishing();
         try
         {
             mAcquisition = mClient->start();
         }
         catch (...)
         {
+            stopPublishing();
             mPublisher->stop();
             throw;
         }
@@ -65,17 +128,6 @@ public:
         if (!mRunning || !mAcquisition.valid()){return false;}
         return mAcquisition.wait_for(std::chrono::seconds {0})
             != std::future_status::ready;
-    }
-
-    void bridge()
-    {
-        while (mRunning)
-        {
-            // Pop queue
-
-            // Publish
-
-        }
     }
 
     void stop()
@@ -105,6 +157,8 @@ public:
                 acquisitionError = std::current_exception();
             }
         }
+        // Publish what the client queued, then drain the publisher
+        stopPublishing();
         mPublisher->stop();
         const auto statistics = mPublisher->getStatistics();
         SPDLOG_LOGGER_INFO(mLogger,
@@ -134,9 +188,11 @@ public:
     BridgeImpl& operator=(BridgeImpl &&) = delete;
 
     // Declared before the client so the client (which calls into the
-    // publisher) is destroyed first.
+    // queue and publisher) is destroyed first.
     std::shared_ptr<spdlog::logger> mLogger;
     std::unique_ptr<MQTTPublisher> mPublisher;
+    BoundedQueue<MiniSEEDRecord> mQueue;
+    std::thread mPublishThread;
     std::unique_ptr<SEEDLinkClient> mClient;
     std::future<void> mAcquisition;
     mutable std::mutex mMutex;
@@ -169,6 +225,8 @@ Bridge::Bridge(const BridgeOptions &options,
                const std::shared_ptr<spdlog::logger> &logger) :
     pImpl(std::make_unique<BridgeImpl> (getSEEDLinkClientOptions(options),
                                         getMQTTPublisherOptions(options),
+                                        options
+                                           .getMaximumQueueLengthInRecords(),
                                         logger))
 {
 }

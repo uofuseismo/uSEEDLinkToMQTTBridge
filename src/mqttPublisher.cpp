@@ -39,7 +39,7 @@ MQTTSessionSettings toSettings(const MQTTPublisherOptions &options)
         = options.getMaximumPayloadSizeInBytes();
     settings.maximumBatchDelayInMilliseconds
         = options.getMaximumBatchDelayInMilliseconds();
-    settings.maximumQueuedBytes = options.getMaximumQueuedBytes();
+    settings.maximumQueueSizeInBytes = options.getMaximumQueueSizeInBytes();
     return settings;
 }
 }
@@ -83,6 +83,11 @@ void MQTTPublisher::stop(const std::chrono::milliseconds &drainTime)
 void MQTTPublisher::publish(MiniSEEDRecord &&record)
 {
     pImpl->mSession.add(std::move(record));
+}
+
+void MQTTPublisher::reportDroppedRecords(const uint64_t nRecords)
+{
+    pImpl->mSession.reportDroppedRecords(nRecords);
 }
 
 /// Connected?

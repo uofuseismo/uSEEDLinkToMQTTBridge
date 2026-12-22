@@ -1,5 +1,6 @@
 #ifndef USEEDLINK_TO_MQTT_BRIDGE_BRIDGE_OPTIONS_HPP
 #define USEEDLINK_TO_MQTT_BRIDGE_BRIDGE_OPTIONS_HPP
+#include <cstdint>
 #include <memory>
 
 namespace USEEDLinkToMQTTBridge
@@ -44,8 +45,16 @@ public:
     /// @result True indicates that the SEEDLink client options were set.
     [[nodiscard]] bool hasSEEDLinkClientOptions() const noexcept;
 
+    /// @brief Sets the maximum number of records that may wait between the
+    ///        SEEDLink client and the MQTT publisher.  When the queue is full
+    ///        the oldest records are purged to make room.
+    /// @throws std::invalid_argument if this is not positive.
+    void setMaximumQueueLengthInRecords(int length);
+    /// @result The maximum queue length.  By default this is 10000.
+    [[nodiscard]] int getMaximumQueueLengthInRecords() const noexcept;
+
     /// @brief Destructor.
-    ~BridgeOptions(); 
+    ~BridgeOptions();
     /// @brief Copy assignment.
     BridgeOptions& operator=(const BridgeOptions &options);
     /// @brief Move assignment.

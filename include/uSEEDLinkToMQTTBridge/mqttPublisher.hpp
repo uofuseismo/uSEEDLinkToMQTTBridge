@@ -67,6 +67,10 @@ public:
     ///        not block on the network so it can be called from the SEEDLink
     ///        callback.
     void publish(MiniSEEDRecord &&record);
+    /// @brief Counts records that were dropped before reaching
+    ///        \c publish() (e.g., purged from the bridge's queue) so they
+    ///        appear in the statistics and the records-dropped property.
+    void reportDroppedRecords(uint64_t nRecords);
 
     /// @result True indicates the publisher is connected to the broker.
     [[nodiscard]] bool isConnected() const noexcept;

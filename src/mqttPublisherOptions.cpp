@@ -75,7 +75,7 @@ public:
     std::chrono::seconds mReconnectDelayInSeconds{1};
     std::chrono::seconds mMaximumReconnectDelayInSeconds{60};
     std::chrono::milliseconds mMaximumBatchDelayInMilliseconds{1000};
-    int64_t mMaximumQueuedBytes{64LL*1024*1024};
+    int64_t mMaximumQueueSizeInBytes{64LL*1024*1024};
     ProtocolVersion mProtocolVersion{ProtocolVersion::V5};
     QualityOfService mQualityOfService{QualityOfService::AtLeastOnce};
     int mMaximumMessagesInFlight{20};
@@ -447,18 +447,18 @@ std::chrono::milliseconds
     return pImpl->mMaximumBatchDelayInMilliseconds;
 }
 
-void MQTTPublisherOptions::setMaximumQueuedBytes(const int64_t bytes)
+void MQTTPublisherOptions::setMaximumQueueSizeInBytes(const int64_t bytes)
 {
     if (bytes < 1)
     {
         throw std::invalid_argument("Maximum queued bytes must be positive");
     }
-    pImpl->mMaximumQueuedBytes = bytes;
+    pImpl->mMaximumQueueSizeInBytes = bytes;
 }
 
-int64_t MQTTPublisherOptions::getMaximumQueuedBytes() const noexcept
+int64_t MQTTPublisherOptions::getMaximumQueueSizeInBytes() const noexcept
 {
-    return pImpl->mMaximumQueuedBytes;
+    return pImpl->mMaximumQueueSizeInBytes;
 }
 
 ///--------------------------------------------------------------------------///
@@ -490,7 +490,8 @@ MQTTPublisherOptions MQTTPublisherOptions::fromInitializationFile(
                        "maximumReconnectDelayInSeconds"},
                       {"maximumPayloadSize", "maximumPayloadSizeInBytes"},
                       {"maximumBatchDelayMilliseconds",
-                       "maximumBatchDelayInMilliseconds"}});
+                       "maximumBatchDelayInMilliseconds"},
+                      {"maximumQueuedBytes", "maximumQueueSizeInBytes"}});
     MQTTPublisherOptions options;
     // Connection
     options.setHost(propertyTree.get<std::string> (section + "host"));
@@ -591,9 +592,9 @@ MQTTPublisherOptions MQTTPublisherOptions::fromInitializationFile(
     options.setMaximumBatchDelayInMilliseconds(std::chrono::milliseconds {
         propertyTree.get<int64_t> (section + "maximumBatchDelayInMilliseconds",
                                    options.getMaximumBatchDelayInMilliseconds().count())});
-    options.setMaximumQueuedBytes(
-        propertyTree.get<int64_t> (section + "maximumQueuedBytes",
-                                   options.getMaximumQueuedBytes()));
+    options.setMaximumQueueSizeInBytes(
+        propertyTree.get<int64_t> (section + "maximumQueueSizeInBytes",
+                                   options.getMaximumQueueSizeInBytes()));
 
     // Flag typos
     const std::set<std::string> knownKeys{"host",
@@ -616,7 +617,7 @@ MQTTPublisherOptions MQTTPublisherOptions::fromInitializationFile(
                                           "maximumMessagesInFlight",
                                           "maximumPayloadSizeInBytes",
                                           "maximumBatchDelayInMilliseconds",
-                                          "maximumQueuedBytes"};
+                                          "maximumQueueSizeInBytes"};
     if (auto sectionTree = propertyTree.get_child_optional(sectionName))
     {
         for (const auto &item : *sectionTree)

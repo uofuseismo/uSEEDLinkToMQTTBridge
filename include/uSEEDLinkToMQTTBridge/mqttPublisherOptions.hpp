@@ -213,11 +213,12 @@ public:
     [[nodiscard]] std::chrono::milliseconds getMaximumBatchDelayInMilliseconds() const noexcept;
 
     /// @brief Caps the bytes held in memory while waiting for the broker
-    ///        (e.g., during an outage).  Past this new messages are dropped.
+    ///        (e.g., during an outage).  Past this the oldest messages not yet
+    ///        handed to libmosquitto are purged to make room.
     /// @throws std::invalid_argument if this is not positive.
-    void setMaximumQueuedBytes(int64_t bytes);
+    void setMaximumQueueSizeInBytes(int64_t bytes);
     /// @result The maximum number of queued bytes.  By default this is 64 MiB.
-    [[nodiscard]] int64_t getMaximumQueuedBytes() const noexcept;
+    [[nodiscard]] int64_t getMaximumQueueSizeInBytes() const noexcept;
     /// @}
 
     /// @brief Checks that the options are complete - i.e., a host and client
