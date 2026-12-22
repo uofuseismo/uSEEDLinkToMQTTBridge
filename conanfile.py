@@ -17,6 +17,12 @@ class uSEEDLinkToMQTTBridgeConan(ConanFile):
                       "opentelemetry-cpp/*:with_otlp_grpc": "True",
                       "opentelemetry-cpp/*:with_abi_v2" : "True",
                       "spdlog/*:header_only" : "True",
+                      # Boost.Cobalt is unused and fails to package with
+                      # gcc 14 on trixie.  Newer recipe revisions split out
+                      # cobalt_io and cobalt_io_ssl; older ones ignore those.
+                      "boost/*:without_cobalt" : "True",
+                      "boost/*:without_cobalt_io" : "True",
+                      "boost/*:without_cobalt_io_ssl" : "True",
                       "build_tests" : "True",
                       "build_training" : "False",
                       "with_conan" : "True",}
