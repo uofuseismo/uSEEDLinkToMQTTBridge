@@ -1,7 +1,7 @@
 #ifndef USEEDLINK_TO_MQTT_BRIDGE_BRIDGE_HPP
 #define USEEDLINK_TO_MQTT_BRIDGE_BRIDGE_HPP
 #include <memory>
-#include "uSEEDLinkToMQTTBridge/publisher.hpp"
+#include "uSEEDLinkToMQTTBridge/mqttPublisher.hpp"
 namespace spdlog
 {
  class logger;
@@ -9,7 +9,6 @@ namespace spdlog
 namespace USEEDLinkToMQTTBridge
 {
  class BridgeOptions;
- class SEEDLinkClientOptions;
 }
 
 namespace USEEDLinkToMQTTBridge
@@ -17,8 +16,8 @@ namespace USEEDLinkToMQTTBridge
 
 /// @class Bridge bridge.hpp
 /// @brief This is the bridge that manages the SEEDLink client and the
-///        publisher (e.g., MQTT).  Every record the SEEDLink client receives
-///        is handed to the publisher.
+///        MQTT publisher.  Every record the SEEDLink client receives is
+///        handed to the publisher.
 /// @copyright Ben Baker (University of Utah) distributed under the
 ///            MIT NO AI license.
 class Bridge
@@ -32,14 +31,6 @@ public:
     /// @throws std::invalid_argument if the options are incomplete.
     explicit Bridge(const BridgeOptions &options,
                     const std::shared_ptr<spdlog::logger> &logger = nullptr);
-    /// @brief Creates a bridge from SEEDLink to the given publisher.
-    /// @param[in] seedLinkClientOptions  The SEEDLink client options.
-    /// @param[in] publisher  The publisher.  The bridge takes ownership.
-    /// @param[in] logger     The logger.
-    /// @throws std::invalid_argument if the publisher is null.
-    Bridge(const SEEDLinkClientOptions &seedLinkClientOptions,
-           std::unique_ptr<Publisher> &&publisher,
-           std::shared_ptr<spdlog::logger> logger = nullptr);
 
     /// @brief Starts the publisher then the SEEDLink client.
     /// @throws std::runtime_error if the bridge is already running.
@@ -55,7 +46,7 @@ public:
     void stop();
 
     /// @result The publisher's counters.
-    [[nodiscard]] Publisher::Statistics getStatistics() const;
+    [[nodiscard]] MQTTPublisher::Statistics getStatistics() const;
 
     /// @brief Destructor.  Stops the bridge if necessary.
     ~Bridge();

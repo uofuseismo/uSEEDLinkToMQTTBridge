@@ -1,3 +1,4 @@
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <filesystem>
@@ -176,6 +177,7 @@ public:
         auto host = options.getHost();
         auto port = options.getPort();
         auto seedLinkAddress = host +  ":" + std::to_string(port);
+        mServer = seedLinkAddress;
         SPDLOG_LOGGER_INFO(mLogger, "Connecting to SEEDLink server {} ....",
                            seedLinkAddress);
         if (sl_set_serveraddress(
@@ -200,7 +202,8 @@ public:
                     }
                 }
             }
-            mStateFileUpdateInterval = options.getStateFileUpdateInterval();
+            mStateFileUpdateIntervalInPackets
+                = options.getStateFileUpdateIntervalInPackets();
             mUseStateFile = true;
             mDeleteStateFileOnStop = options.deleteStateFileOnStop();
         }
@@ -274,13 +277,13 @@ public:
 #endif
         // Time out and reconnect delay
         auto networkTimeOut
-            = static_cast<int> (options.getNetworkTimeOut().count());
+            = static_cast<int> (options.getNetworkTimeOutInSeconds().count());
         if (sl_set_idletimeout(mSEEDLinkConnection, networkTimeOut) != 0)
         {
             SPDLOG_LOGGER_WARN(mLogger, "Failed to set idle connection time");
         }
         auto reconnectDelay
-            = static_cast<int> (options.getNetworkReconnectDelay().count());
+            = static_cast<int> (options.getNetworkReconnectDelayInSeconds().count());
         if (sl_set_reconnectdelay(mSEEDLinkConnection, reconnectDelay) != 0)
         {
             SPDLOG_LOGGER_WARN(mLogger, "Failed to set reconnect delay");
@@ -337,7 +340,7 @@ public:
         const SLpacketinfo *seedLinkPacketInfo{nullptr};
         constexpr uint32_t maximumBufferSize{16*1024*1024};
         std::vector<char> seedLinkBuffer(SL_RECV_BUFFER_SIZE);
-        int updateStateFile{1};
+        int packetsSinceStateSave{0};
         SPDLOG_LOGGER_DEBUG(mLogger,
                             "Thread entering SEEDLink polling loop...");
         while (mKeepRunning)
@@ -357,17 +360,15 @@ public:
                 {
                     try
                     {
-                        MiniSEEDRecord record;
-                        record.stationIdentifier
-                            = seedLinkPacketInfo->stationid;
-                        record.sequenceNumber = seedLinkPacketInfo->seqnum;
-                        record.version
-                            = seedLinkPacketInfo->payloadformat ==
-                              SLPAYLOAD_MSEED3 ? 3 : 2;
-                        record.data.assign(
-                            seedLinkBuffer.data(),
-                            seedLinkBuffer.data()
-                          + seedLinkPacketInfo->payloadlength);
+                        // Throws (and is skipped) if this is not valid
+                        // miniSEED
+                        MiniSEEDRecord record{
+                            mServer,
+                            std::vector<char> (
+                                seedLinkBuffer.data(),
+                                seedLinkBuffer.data()
+                              + seedLinkPacketInfo->payloadlength),
+                            seedLinkPacketInfo->seqnum};
                         mAddRecordCallback(std::move(record));
                     }
                     catch (const std::exception &e)
@@ -378,13 +379,15 @@ public:
                     }
                     if (mUseStateFile)
                     {
-                        if (updateStateFile > mStateFileUpdateInterval)
+                        // Save after every N packets; 0 means every packet
+                        packetsSinceStateSave = packetsSinceStateSave + 1;
+                        if (packetsSinceStateSave >=
+                            std::max(1, mStateFileUpdateIntervalInPackets))
                         {
                             sl_savestate(mSEEDLinkConnection,
                                          mStateFile.c_str());
-                            updateStateFile = 0;
+                            packetsSinceStateSave = 0;
                         }
-                        updateStateFile = updateStateFile + 1;
                     }
                 }
             }
@@ -454,9 +457,10 @@ public:
     SLCD *mSEEDLinkConnection{nullptr};
     SEEDLinkClientOptions mOptions;
     std::string mStateFile;
+    std::string mServer;
     std::atomic<bool> mKeepRunning{true};
     std::atomic<bool> mConnected{false};
-    int mStateFileUpdateInterval{100};
+    int mStateFileUpdateIntervalInPackets{100};
     bool mHaveOptions{false};
     bool mUseStateFile{false};
     bool mDeleteStateFileOnStop{false};

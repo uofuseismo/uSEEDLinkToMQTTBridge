@@ -20,19 +20,17 @@
 #include <poll.h>
 #include <sys/socket.h>
 #include <unistd.h>
-#include <libmseed.h>
 #include <spdlog/spdlog.h>
 #include <spdlog/sinks/null_sink.h>
 #include <spdlog/sinks/ostream_sink.h>
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/generators/catch_generators.hpp>
-#include "uSEEDLinkToMQTTBridge/bridge.hpp"
-#include "uSEEDLinkToMQTTBridge/bridgeOptions.hpp"
 #include "uSEEDLinkToMQTTBridge/miniSEEDRecord.hpp"
-#include "uSEEDLinkToMQTTBridge/publisher.hpp"
 #include "uSEEDLinkToMQTTBridge/seedLinkClient.hpp"
 #include "uSEEDLinkToMQTTBridge/seedLinkClientOptions.hpp"
 #include "uSEEDLinkToMQTTBridge/streamSelector.hpp"
+#include "testRecords.hpp"
+#include "fakeSEEDLinkServer.hpp"
 
 using namespace USEEDLinkToMQTTBridge;
 
@@ -43,205 +41,10 @@ namespace
 std::string createRecord(const int index, const int version,
                          const int nSamples = 50)
 {
-    std::vector<int> samples(nSamples);
-    for (int i = 0; i < nSamples; ++i){samples[i] = 1000*index + i;}
-    MS3Record *record = msr3_init(nullptr);
-    if (record == nullptr){throw std::runtime_error("msr3_init failed");}
-    char network[] = "UU";
-    char station[] = "FORK";
-    char location[] = "01";
-    char channel[] = "HHZ";
-    ms_nslc2sid(record->sid, LM_SIDLEN, 0, network, station, location, channel);
-    record->reclen = nSamples > 100 ? 65536 : 512;
-    record->starttime = 1769631059000000000 + index*500000000LL;
-    record->samprate = 100;
-    record->numsamples = nSamples;
-    record->encoding = DE_INT32;
-    record->sampletype = 'i';
-    record->datasamples = samples.data();
-    std::string result;
-    uint32_t flags{MSF_FLUSHDATA};
-    if (version == 2){flags |= MSF_PACKVER2;}
-    auto nRecords
-        = msr3_pack(record,
-                    [](char *data, int length, void *buffer)
-                    {
-                        static_cast<std::string *> (buffer)->append(data, length);
-                    },
-                    &result, nullptr, flags, 0);
-    record->datasamples = nullptr;
-    msr3_free(&record);
-    if (nRecords != 1){throw std::runtime_error("Expected one record");}
-    return result;
+    return packMiniSEED(index, version, nSamples,
+                        nSamples > 100 ? 65536 : 512);
 }
 
-/// A minimal loopback SEEDLink server.  Record i has sequence number i + 1.
-class FakeServer
-{
-public:
-    FakeServer(const int protocol, const int miniSEEDVersion,
-               std::vector<std::string> records) :
-        mRecords(std::move(records)),
-        mProtocol(protocol),
-        mMiniSEEDVersion(miniSEEDVersion)
-    {
-        mListen = ::socket(AF_INET, SOCK_STREAM, 0);
-        sockaddr_in address{};
-        address.sin_family = AF_INET;
-        address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
-        socklen_t length = sizeof(address);
-        if (mListen < 0 ||
-            ::bind(mListen, reinterpret_cast<sockaddr *> (&address), length) != 0 ||
-            ::listen(mListen, 4) != 0 ||
-            ::getsockname(mListen, reinterpret_cast<sockaddr *> (&address), &length) != 0)
-        {
-            throw std::runtime_error("Failed to start fake server");
-        }
-        mPort = ntohs(address.sin_port);
-        mThread = std::thread(&FakeServer::run, this);
-    }
-    ~FakeServer()
-    {
-        mRunning = false;
-        mThread.join();
-        ::close(mListen);
-    }
-    [[nodiscard]] uint16_t getPort() const {return mPort;}
-    [[nodiscard]] bool received(const std::string &command) const
-    {
-        const std::scoped_lock lock(mMutex);
-        return std::find(mCommands.begin(), mCommands.end(), command)
-            != mCommands.end();
-    }
-    FakeServer(const FakeServer &) = delete;
-    FakeServer& operator=(const FakeServer &) = delete;
-private:
-    [[nodiscard]] static bool readable(const int fd)
-    {
-        pollfd p{fd, POLLIN, 0};
-        return ::poll(&p, 1, 20) > 0;
-    }
-    static void send(const int fd, const std::string &message)
-    {
-        size_t sent{0};
-        while (sent < message.size())
-        {
-            auto n = ::send(fd, message.data() + sent, message.size() - sent,
-                            MSG_NOSIGNAL);
-            if (n <= 0){return;}
-            sent = sent + static_cast<size_t> (n);
-        }
-    }
-    void run()
-    {
-        while (mRunning)
-        {
-            if (!readable(mListen)){continue;}
-            auto fd = ::accept(mListen, nullptr, nullptr);
-            if (fd < 0){continue;}
-            serve(fd);
-            ::close(fd);
-        }
-    }
-    void serve(const int fd)
-    {
-        std::string pending;
-        bool multiStation{false};
-        uint64_t firstSequence{1};
-        while (mRunning)
-        {
-            if (!readable(fd)){continue;}
-            char buffer[1024];
-            auto n = ::recv(fd, buffer, sizeof(buffer), 0);
-            if (n <= 0){return;}
-            pending.append(buffer, static_cast<size_t> (n));
-            // Commands can end with \r, \n, or \r\n
-            for (auto end = pending.find_first_of("\r\n");
-                 end != std::string::npos;
-                 end = pending.find_first_of("\r\n"))
-            {
-                auto command = pending.substr(0, end);
-                pending.erase(0, end + 1);
-                if (command.empty()){continue;}
-                {
-                const std::scoped_lock lock(mMutex);
-                mCommands.push_back(command);
-                }
-                if (command == "HELLO")
-                {
-                    send(fd, mProtocol == 4 ?
-                         "SeedLink v4.0 (fake) :: SLPROTO:4.0\r\nTest\r\n" :
-                         "SeedLink v3.1 (fake) :: SLPROTO:3.1\r\nTest\r\n");
-                }
-                else if (command == "END")
-                {
-                    stream(fd, firstSequence);
-                }
-                else if (command.starts_with("DATA"))
-                {
-                    if (command.size() > 5)
-                    {
-                        firstSequence = std::stoull(command.substr(5), nullptr,
-                                                    mProtocol == 4 ? 10 : 16);
-                    }
-                    if (mProtocol == 4 || multiStation)
-                    {
-                        send(fd, "OK\r\n");
-                    }
-                    else
-                    {
-                        stream(fd, firstSequence);
-                    }
-                }
-                else
-                {
-                    if (command.starts_with("STATION")){multiStation = true;}
-                    send(fd, "OK\r\n");
-                }
-            }
-        }
-    }
-    void stream(const int fd, const uint64_t firstSequence)
-    {
-        for (uint64_t i = 0; i < mRecords.size(); ++i)
-        {
-            const uint64_t sequence{i + 1};
-            if (sequence < firstSequence){continue;}
-            const auto &record = mRecords[i];
-            std::string header;
-            if (mProtocol == 4)
-            {
-                // Little endian host assumed
-                const std::string station{"UU_FORK"};
-                const auto length = static_cast<uint32_t> (record.size());
-                header = "SE";
-                header.push_back(mMiniSEEDVersion == 3 ? '3' : '2');
-                header.push_back('D');
-                header.append(reinterpret_cast<const char *> (&length), 4);
-                header.append(reinterpret_cast<const char *> (&sequence), 8);
-                header.push_back(static_cast<char> (station.size()));
-                header.append(station);
-            }
-            else
-            {
-                char text[9];
-                std::snprintf(text, sizeof(text), "SL%06X",
-                              static_cast<unsigned int> (sequence));
-                header = text;
-            }
-            send(fd, header + record);
-        }
-    }
-    mutable std::mutex mMutex;
-    std::vector<std::string> mCommands;
-    std::vector<std::string> mRecords;
-    std::thread mThread;
-    std::atomic<bool> mRunning{true};
-    int mProtocol{4};
-    int mMiniSEEDVersion{2};
-    int mListen{-1};
-    uint16_t mPort{0};
-};
 
 std::shared_ptr<spdlog::logger> createLogger()
 {
@@ -323,11 +126,13 @@ TEST_CASE("USEEDLinkToMQTTBridge::SEEDLinkClient records are unaltered",
     REQUIRE(records.size() == reference.size());
     for (size_t i = 0; i < records.size(); ++i)
     {
-        REQUIRE(std::string(records[i].data.begin(), records[i].data.end())
+        REQUIRE(std::string(records[i].getData().begin(), records[i].getData().end())
              == reference[i]);
-        REQUIRE(records[i].sequenceNumber == i + 1);
-        REQUIRE(records[i].version == version);
-        REQUIRE(records[i].stationIdentifier == "UU_FORK");
+        REQUIRE(records[i].getSequenceNumber() == i + 1);
+        REQUIRE(records[i].getSourceIdentifier() == "FDSN:UU_FORK_01_H_H_Z");
+        REQUIRE(records[i].getStationIdentifier() == "UU_FORK");
+        REQUIRE(records[i].getServer()
+             == "127.0.0.1:" + std::to_string(server.getPort()));
     }
 }
 
@@ -355,7 +160,7 @@ TEST_CASE("USEEDLinkToMQTTBridge::SEEDLinkClient grows its buffer",
     REQUIRE(records.size() == 2);
     for (size_t i = 0; i < 2; ++i)
     {
-        REQUIRE(std::string(records[i].data.begin(), records[i].data.end())
+        REQUIRE(std::string(records[i].getData().begin(), records[i].getData().end())
              == reference[i]);
     }
 }
@@ -369,14 +174,14 @@ TEST_CASE("USEEDLinkToMQTTBridge::SEEDLinkClient survives a bad callback",
         = collect(createOptions(server.getPort()), 3,
                   [](const MiniSEEDRecord &record)
                   {
-                      if (record.sequenceNumber == 2)
+                      if (record.getSequenceNumber() == 2)
                       {
                           throw std::runtime_error("Callback failure");
                       }
                   });
     REQUIRE(records.size() == 2);
-    REQUIRE(records[0].sequenceNumber == 1);
-    REQUIRE(records[1].sequenceNumber == 3);
+    REQUIRE(records[0].getSequenceNumber() == 1);
+    REQUIRE(records[1].getSequenceNumber() == 3);
 }
 
 TEST_CASE("USEEDLinkToMQTTBridge::SEEDLinkClient state file",
@@ -403,8 +208,8 @@ TEST_CASE("USEEDLinkToMQTTBridge::SEEDLinkClient state file",
         options.setStateFile(stateFile);
         const auto records = collect(options, 2);
         REQUIRE(records.size() == 2);
-        REQUIRE(records[0].sequenceNumber == 4);
-        REQUIRE(records[1].sequenceNumber == 5);
+        REQUIRE(records[0].getSequenceNumber() == 4);
+        REQUIRE(records[1].getSequenceNumber() == 5);
     }
     SECTION("Deleted on stop")
     {
@@ -439,92 +244,4 @@ TEST_CASE("USEEDLinkToMQTTBridge::SEEDLinkClient tolerates a down server",
     REQUIRE_NOTHROW(future.get());
     // The operator needs to be able to see why there is no data
     REQUIRE(log.str().find("connection failed") != std::string::npos);
-}
-
-namespace
-{
-/// Collects what the bridge publishes
-class FakePublisher : public USEEDLinkToMQTTBridge::Publisher
-{
-public:
-    explicit FakePublisher(std::atomic<int> *stops) : mStops(stops){}
-    void start() override {mRunning = true;}
-    void stop() override
-    {
-        mRunning = false;
-        ++(*mStops);
-    }
-    void publish(MiniSEEDRecord &&record) override
-    {
-        const std::scoped_lock lock(mMutex);
-        mRecords.push_back(std::move(record));
-        mStatistics.recordsReceived = mRecords.size();
-    }
-    [[nodiscard]] bool isConnected() const noexcept override {return mRunning;}
-    [[nodiscard]] Statistics getStatistics() const override
-    {
-        const std::scoped_lock lock(mMutex);
-        return mStatistics;
-    }
-    [[nodiscard]] std::vector<MiniSEEDRecord> getRecords() const
-    {
-        const std::scoped_lock lock(mMutex);
-        return mRecords;
-    }
-private:
-    mutable std::mutex mMutex;
-    std::vector<MiniSEEDRecord> mRecords;
-    Statistics mStatistics;
-    std::atomic<int> *mStops{nullptr};
-    std::atomic<bool> mRunning{false};
-};
-}
-
-TEST_CASE("USEEDLinkToMQTTBridge::Bridge forwards SEEDLink records",
-          "[bridge]")
-{
-    using USEEDLinkToMQTTBridge::Bridge;
-    std::vector<std::string> reference;
-    for (int i = 0; i < 5; ++i){reference.push_back(createRecord(i, 2));}
-    const FakeServer server(4, 2, reference);
-    std::atomic<int> stops{0};
-    auto publisher = std::make_unique<FakePublisher> (&stops);
-    auto *fake = publisher.get();
-    Bridge bridge(createOptions(server.getPort()), std::move(publisher),
-                  createLogger());
-    REQUIRE_FALSE(bridge.isRunning());
-    bridge.start();
-    REQUIRE(bridge.isRunning());
-    REQUIRE(fake->isConnected());
-    REQUIRE_THROWS_AS(bridge.start(), std::runtime_error);
-    const auto deadline
-        = std::chrono::steady_clock::now() + std::chrono::seconds {10};
-    while (bridge.getStatistics().recordsReceived < reference.size() &&
-           std::chrono::steady_clock::now() < deadline)
-    {
-        std::this_thread::sleep_for(std::chrono::milliseconds {5});
-    }
-    bridge.stop();
-    REQUIRE_FALSE(bridge.isRunning());
-    REQUIRE(stops == 1);
-    REQUIRE_FALSE(fake->isConnected());
-    const auto records = fake->getRecords();
-    REQUIRE(records.size() == reference.size());
-    for (size_t i = 0; i < records.size(); ++i)
-    {
-        REQUIRE(std::string(records[i].data.begin(), records[i].data.end())
-             == reference[i]);
-    }
-    // Stopping twice is harmless
-    REQUIRE_NOTHROW(bridge.stop());
-    REQUIRE(stops == 1);
-}
-
-TEST_CASE("USEEDLinkToMQTTBridge::Bridge requires a publisher", "[bridge]")
-{
-    using USEEDLinkToMQTTBridge::Bridge;
-    REQUIRE_THROWS_AS(Bridge(createOptions(18000), nullptr, createLogger()),
-                      std::invalid_argument);
-    const USEEDLinkToMQTTBridge::BridgeOptions empty;
-    REQUIRE_THROWS_AS(Bridge(empty, createLogger()), std::invalid_argument);
 }
